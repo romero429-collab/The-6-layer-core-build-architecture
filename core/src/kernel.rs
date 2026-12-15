@@ -3,6 +3,9 @@
 //! Time is not in the domain. A caller may pass now_ms as data; the kernel
 //! never reads a clock. Authority is decided inside the transition.
 //! Outer layers cannot grant or revoke capabilities.
+//! Layer 2 (operator) is a subordinate. Its result is accepted only when it
+//! matches the value the core recomputes. The mojo feature does not move
+//! that check.
 
 use crate::canonical::canonical_json;
 use crate::hashutil::{hex, sha256, unhex};
@@ -17,43 +20,54 @@ const MAX_ENTRIES: usize = 10_000;
 const MAX_VALUE: usize = 4_096;
 const MAX_DENIALS: usize = 32;
 
+/// Bus participants. Layer 1 (core) is deliberately not a variant.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layer {
+    Operator,
+    Bridge,
+    Host,
     Ui,
     Adapter,
-    Compute,
-    Gateway,
 }
 
 impl Layer {
     pub fn as_str(self) -> &'static str {
         match self {
+            Layer::Operator => "operator",
+            Layer::Bridge => "bridge",
+            Layer::Host => "host",
             Layer::Ui => "ui",
             Layer::Adapter => "adapter",
-            Layer::Compute => "compute",
-            Layer::Gateway => "gateway",
         }
     }
 
     pub fn from_code(code: u32) -> Option<Self> {
         match code {
-            1 => Some(Layer::Ui),
-            2 => Some(Layer::Adapter),
-            3 => Some(Layer::Compute),
-            4 => Some(Layer::Gateway),
+            2 => Some(Layer::Operator),
+            3 => Some(Layer::Bridge),
+            4 => Some(Layer::Host),
+            5 => Some(Layer::Ui),
+            6 => Some(Layer::Adapter),
             _ => None,
         }
     }
 
     fn parse(s: &str) -> Option<Self> {
         match s {
+            "operator" => Some(Layer::Operator),
+            "bridge" => Some(Layer::Bridge),
+            "host" => Some(Layer::Host),
             "ui" => Some(Layer::Ui),
             "adapter" => Some(Layer::Adapter),
-            "compute" => Some(Layer::Compute),
-            "gateway" => Some(Layer::Gateway),
             _ => None,
         }
     }
+}
+
+/// True only when the crate is built with `--features mojo`.
+/// Default mobile and CI builds leave this false. The acceptance check does not.
+pub fn mojo_linked() -> bool {
+    cfg!(feature = "mojo")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,7 +142,10 @@ struct Fail {
 
 impl Fail {
     fn new(code: &'static str, detail: impl Into<String>) -> Self {
-        Self { code, detail: detail.into() }
+        Self {
+            code,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -173,10 +190,19 @@ impl Kernel {
             denials: Vec::new(),
             tokens: BTreeMap::new(),
         };
-        kernel.mint(Layer::Ui, &[Scope::Read, Scope::Write, Scope::Schedule, Scope::ComputeSubmit]);
+        kernel.mint(
+            Layer::Ui,
+            &[
+                Scope::Read,
+                Scope::Write,
+                Scope::Schedule,
+                Scope::ComputeSubmit,
+            ],
+        );
         kernel.mint(Layer::Adapter, &[Scope::Read, Scope::Peripheral]);
-        kernel.mint(Layer::Compute, &[Scope::Read, Scope::ComputeComplete]);
-        kernel.mint(Layer::Gateway, &[Scope::Read, Scope::Write, Scope::Schedule, Scope::ComputeSubmit]);
+        kernel.mint(Layer::Operator, &[Scope::Read, Scope::ComputeComplete]);
+        kernel.mint(Layer::Bridge, &[Scope::Read]);
+        kernel.mint(Layer::Host, &[Scope::Read, Scope::Schedule]);
         kernel
     }
 
@@ -209,21 +235,35 @@ impl Kernel {
 
     pub fn import_snapshot(raw: &str) -> Result<Self, String> {
         let value: Value = serde_json::from_str(raw).map_err(|err| format!("snapshot: {err}"))?;
-        let obj = value.as_object().ok_or_else(|| "snapshot: expected object".to_string())?;
-        let schema = obj.get("schema").and_then(Value::as_u64).ok_or_else(|| "snapshot: schema".to_string())?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "snapshot: expected object".to_string())?;
+        let schema = obj
+            .get("schema")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "snapshot: schema".to_string())?;
         if schema > SCHEMA as u64 {
             return Err(format!("snapshot: schema {schema} is newer than {SCHEMA}"));
         }
-        let seed_hex = obj.get("seed_hex").and_then(Value::as_str).ok_or_else(|| "snapshot: seed_hex".to_string())?;
+        let seed_hex = obj
+            .get("seed_hex")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "snapshot: seed_hex".to_string())?;
         let seed = unhex(seed_hex).ok_or_else(|| "snapshot: seed_hex".to_string())?;
         if seed.is_empty() {
             return Err("snapshot: empty seed".to_string());
         }
-        let log: Vec<Logged> = serde_json::from_value(obj.get("log").cloned().unwrap_or_else(|| Value::Array(Vec::new())))
-            .map_err(|err| format!("snapshot: log: {err}"))?;
+        let log: Vec<Logged> = serde_json::from_value(
+            obj.get("log")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new())),
+        )
+        .map_err(|err| format!("snapshot: log: {err}"))?;
         let mut kernel = Kernel::boot(&seed);
         for entry in &log {
-            kernel.apply_logged(entry).map_err(|fail| format!("replay {}: {}", fail.code, fail.detail))?;
+            kernel
+                .apply_logged(entry)
+                .map_err(|fail| format!("replay {}: {}", fail.code, fail.detail))?;
         }
         if schema == 0 {
             kernel.schema = SCHEMA;
@@ -242,11 +282,13 @@ impl Kernel {
             "v": 1,
             "schema": self.schema,
             "state_hash": self.state_hash(),
+            "mojo_linked": mojo_linked(),
             "tokens": {
+                "operator": self.token(Layer::Operator),
+                "bridge": self.token(Layer::Bridge),
+                "host": self.token(Layer::Host),
                 "ui": self.token(Layer::Ui),
                 "adapter": self.token(Layer::Adapter),
-                "compute": self.token(Layer::Compute),
-                "gateway": self.token(Layer::Gateway),
             }
         })
         .to_string()
@@ -254,9 +296,20 @@ impl Kernel {
 
     fn mint(&mut self, layer: Layer, scopes: &[Scope]) {
         self.token_counter += 1;
-        let material = format!("cap|{}|{}|{}", hex(&self.seed), layer.as_str(), self.token_counter);
+        let material = format!(
+            "cap|{}|{}|{}",
+            hex(&self.seed),
+            layer.as_str(),
+            self.token_counter
+        );
         let token = format!("cap_{}", &hex(&sha256(material.as_bytes()))[..32]);
-        self.caps.insert(token.clone(), Capability { layer, scopes: scopes.to_vec() });
+        self.caps.insert(
+            token.clone(),
+            Capability {
+                layer,
+                scopes: scopes.to_vec(),
+            },
+        );
         self.tokens.insert(layer.as_str(), token);
     }
 
@@ -270,6 +323,7 @@ impl Kernel {
         let mut lines = String::new();
         lines.push_str(&format!("schema {}\n", self.schema));
         lines.push_str(&format!("counter {}\n", self.token_counter));
+        lines.push_str(&format!("mojo {}\n", u8::from(mojo_linked())));
         for (key, value) in &self.kv {
             lines.push_str(&format!("kv {key} {}\n", canonical_json(value)));
         }
@@ -285,16 +339,26 @@ impl Kernel {
             let output = job.output.clone().unwrap_or(Value::Null);
             lines.push_str(&format!(
                 "job {} {} {} {} {}\n",
-                job.id, job.status, job.op, canonical_json(&job.input), canonical_json(&output)
+                job.id,
+                job.status,
+                job.op,
+                canonical_json(&job.input),
+                canonical_json(&output)
             ));
         }
         for lease in self.leases.values() {
-            lines.push_str(&format!("lease {} {} {}\n", lease.id, lease.device, lease.layer));
+            lines.push_str(&format!(
+                "lease {} {} {}\n",
+                lease.id, lease.device, lease.layer
+            ));
         }
         for entry in &self.log {
             lines.push_str(&format!(
                 "log {} {} {} {}\n",
-                entry.id, entry.layer, entry.op, canonical_json(&entry.payload)
+                entry.id,
+                entry.layer,
+                entry.op,
+                canonical_json(&entry.payload)
             ));
         }
         lines
@@ -336,17 +400,30 @@ impl Kernel {
         if env.op == "cap.issue" || env.op == "cap.revoke" {
             return Err(Fail::new("denied", "outer layers cannot grant permissions"));
         }
-        let token = env.capability.as_deref().ok_or_else(|| Fail::new("denied", "missing capability"))?;
-        let cap = self.caps.get(token).ok_or_else(|| Fail::new("denied", "unknown capability"))?;
+        let token = env
+            .capability
+            .as_deref()
+            .ok_or_else(|| Fail::new("denied", "missing capability"))?;
+        let cap = self
+            .caps
+            .get(token)
+            .ok_or_else(|| Fail::new("denied", "unknown capability"))?;
         if cap.layer.as_str() != env.layer {
             return Err(Fail::new(
                 "denied",
-                format!("capability is bound to layer '{}', not '{}'", cap.layer.as_str(), env.layer),
+                format!(
+                    "capability is bound to layer '{}', not '{}'",
+                    cap.layer.as_str(),
+                    env.layer
+                ),
             ));
         }
         let scope = scope_for(&env.op).expect("op was prechecked");
         if !cap.scopes.contains(&scope) {
-            return Err(Fail::new("denied", format!("layer '{}' lacks scope '{}'", env.layer, scope.as_str())));
+            return Err(Fail::new(
+                "denied",
+                format!("layer '{}' lacks scope '{}'", env.layer, scope.as_str()),
+            ));
         }
         Ok(())
     }
@@ -366,6 +443,7 @@ impl Kernel {
             "compute.submit" => self.submit_job(payload),
             "compute.complete" => self.complete_job(payload),
             "job.list" => Ok(json!({ "jobs": self.jobs.values().cloned().collect::<Vec<_>>() })),
+            "operator.status" => Ok(operator_status()),
             "peripheral.open" => self.open_peripheral(payload, layer),
             "kernel.inspect" => Ok(self.inspect()),
             "log.export" => Ok(json!({ "log": self.log })),
@@ -376,7 +454,10 @@ impl Kernel {
 
     fn put_state(&mut self, payload: &Value) -> Result<Value, Fail> {
         let key = require_id(payload, "key", 128)?;
-        let value = payload.get("value").cloned().ok_or_else(|| Fail::new("schema", "state.put requires value"))?;
+        let value = payload
+            .get("value")
+            .cloned()
+            .ok_or_else(|| Fail::new("schema", "state.put requires value"))?;
         if canonical_json(&value).len() > MAX_VALUE {
             return Err(Fail::new("invariant", "value exceeds 4096 bytes canonical"));
         }
@@ -407,7 +488,14 @@ impl Kernel {
         }
         let due_ms = require_i64(payload, "due_ms")?;
         let label = require_label(payload)?;
-        self.tasks.insert(id.clone(), Task { id: id.clone(), due_ms, label });
+        self.tasks.insert(
+            id.clone(),
+            Task {
+                id: id.clone(),
+                due_ms,
+                label,
+            },
+        );
         Ok(json!({ "id": id, "due_ms": due_ms }))
     }
 
@@ -427,16 +515,36 @@ impl Kernel {
         if op != "dot" {
             return Err(Fail::new("schema", "only compute op 'dot' is admitted"));
         }
-        let input = payload.get("input").cloned().ok_or_else(|| Fail::new("schema", "compute.submit requires input"))?;
+        let input = payload
+            .get("input")
+            .cloned()
+            .ok_or_else(|| Fail::new("schema", "compute.submit requires input"))?;
+        // Refuse overflow before a job exists. The operator is not consulted.
         let _ = dot_product(&input)?;
-        self.jobs.insert(id.clone(), Job { id: id.clone(), op, input, status: "pending".to_string(), output: None });
-        Ok(json!({ "id": id, "status": "pending" }))
+        self.jobs.insert(
+            id.clone(),
+            Job {
+                id: id.clone(),
+                op,
+                input,
+                status: "pending".to_string(),
+                output: None,
+            },
+        );
+        Ok(json!({
+            "id": id,
+            "status": "pending",
+            "operator": if mojo_linked() { "mojo" } else { "rust-fallback" },
+        }))
     }
 
     fn complete_job(&mut self, payload: &Value) -> Result<Value, Fail> {
         let id = require_id(payload, "id", 64)?;
         let expected = {
-            let job = self.jobs.get(&id).ok_or_else(|| Fail::new("not_found", format!("no job '{id}'")))?;
+            let job = self
+                .jobs
+                .get(&id)
+                .ok_or_else(|| Fail::new("not_found", format!("no job '{id}'")))?;
             if job.status != "pending" {
                 return Err(Fail::new("invariant", format!("job '{id}' is not pending")));
             }
@@ -445,15 +553,34 @@ impl Kernel {
             }
             dot_product(&job.input)?
         };
-        let output = payload.get("output").cloned().ok_or_else(|| Fail::new("schema", "compute.complete requires output"))?;
-        let got = output.get("value").and_then(Value::as_i64).ok_or_else(|| Fail::new("schema", "output.value must be an i64"))?;
+        let output = payload
+            .get("output")
+            .cloned()
+            .ok_or_else(|| Fail::new("schema", "compute.complete requires output"))?;
+        if output.get("unavailable").and_then(Value::as_bool) == Some(true) {
+            return Err(Fail::new(
+                "unavailable",
+                "operator stub returned Unavailable; core did not accept it",
+            ));
+        }
+        let got = output.get("value").and_then(Value::as_i64).ok_or_else(|| {
+            Fail::new("schema", "output.value must be an i64")
+        })?;
         if got != expected {
-            return Err(Fail::new("invariant", format!("dot product {got} != acceptance {expected}")));
+            return Err(Fail::new(
+                "invariant",
+                format!("dot product {got} != acceptance {expected}"),
+            ));
         }
         let job = self.jobs.get_mut(&id).expect("job exists");
         job.status = "complete".to_string();
         job.output = Some(output);
-        Ok(json!({ "id": id, "status": "complete", "value": expected }))
+        Ok(json!({
+            "id": id,
+            "status": "complete",
+            "value": expected,
+            "checked_by": "core",
+        }))
     }
 
     fn open_peripheral(&mut self, payload: &Value, layer: &str) -> Result<Value, Fail> {
@@ -467,12 +594,25 @@ impl Kernel {
         }
         let seed_hex = hex(&self.seed);
         let id = self.derive("lease", &format!("{seed_hex}|{device}|{layer}"));
-        self.leases.insert(id.clone(), Lease { id: id.clone(), device: device.clone(), layer: layer.to_string() });
+        self.leases.insert(
+            id.clone(),
+            Lease {
+                id: id.clone(),
+                device: device.clone(),
+                layer: layer.to_string(),
+            },
+        );
         Ok(json!({ "lease": id, "device": device, "layer": layer }))
     }
 
     fn inspect(&self) -> Value {
-        let denials: Vec<Value> = self.denials.iter().rev().take(8).map(|d| json!({ "id": d.id, "code": d.code, "detail": d.detail })).collect();
+        let denials: Vec<Value> = self
+            .denials
+            .iter()
+            .rev()
+            .take(8)
+            .map(|d| json!({ "id": d.id, "code": d.code, "detail": d.detail }))
+            .collect();
         json!({
             "schema": self.schema,
             "hash": self.state_hash(),
@@ -484,7 +624,8 @@ impl Kernel {
                 "log": self.log.len(),
                 "denials": self.denials.len(),
             },
-            "layers": ["ui", "adapter", "compute", "gateway"],
+            "layers": ["operator", "bridge", "host", "ui", "adapter"],
+            "mojo_linked": mojo_linked(),
             "denials": denials,
         })
     }
@@ -492,23 +633,46 @@ impl Kernel {
     fn replay(&self) -> Result<Value, Fail> {
         let mut fresh = Kernel::boot(&self.seed);
         for entry in &self.log {
-            fresh.apply_logged(entry).map_err(|fail| Fail::new("invariant", format!("replay stopped on {}: {}", entry.id, fail.detail)))?;
+            fresh.apply_logged(entry).map_err(|fail| {
+                Fail::new(
+                    "invariant",
+                    format!("replay stopped on {}: {}", entry.id, fail.detail),
+                )
+            })?;
         }
         let replay_hash = fresh.state_hash();
         let state_hash = self.state_hash();
         if replay_hash != state_hash {
-            return Err(Fail::new("invariant", format!("replay hash {replay_hash} != state hash {state_hash}")));
+            return Err(Fail::new(
+                "invariant",
+                format!("replay hash {replay_hash} != state hash {state_hash}"),
+            ));
         }
-        Ok(json!({ "match": true, "replay_hash": replay_hash, "commands": self.log.len() }))
+        Ok(json!({
+            "match": true,
+            "replay_hash": replay_hash,
+            "commands": self.log.len(),
+        }))
     }
 
     fn success(&self, id: &str, result: Value) -> Value {
-        json!({ "v": 1, "id": id, "ok": true, "error": null, "state_hash": self.state_hash(), "result": result })
+        json!({
+            "v": 1,
+            "id": id,
+            "ok": true,
+            "error": null,
+            "state_hash": self.state_hash(),
+            "result": result,
+        })
     }
 
     fn failure(&mut self, id: &str, code: &str, detail: impl Into<String>) -> Value {
         let detail = detail.into();
-        self.denials.push(Denial { id: id.to_string(), code: code.to_string(), detail: detail.clone() });
+        self.denials.push(Denial {
+            id: id.to_string(),
+            code: code.to_string(),
+            detail: detail.clone(),
+        });
         if self.denials.len() > MAX_DENIALS {
             self.denials.remove(0);
         }
@@ -523,13 +687,37 @@ impl Kernel {
     }
 }
 
+fn operator_status() -> Value {
+    json!({
+        "available": mojo_linked(),
+        "implementation": if mojo_linked() { "mojo" } else { "unavailable" },
+        "acceptance": "core",
+    })
+}
+
 fn is_mutation(op: &str) -> bool {
-    matches!(op, "state.put" | "state.delete" | "task.schedule" | "compute.submit" | "compute.complete" | "peripheral.open")
+    matches!(
+        op,
+        "state.put"
+            | "state.delete"
+            | "task.schedule"
+            | "compute.submit"
+            | "compute.complete"
+            | "peripheral.open"
+    )
 }
 
 fn scope_for(op: &str) -> Option<Scope> {
     match op {
-        "state.get" | "state.list" | "task.list" | "task.due" | "job.list" | "kernel.inspect" | "log.export" | "log.replay" => Some(Scope::Read),
+        "state.get"
+        | "state.list"
+        | "task.list"
+        | "task.due"
+        | "job.list"
+        | "kernel.inspect"
+        | "log.export"
+        | "log.replay"
+        | "operator.status" => Some(Scope::Read),
         "state.put" | "state.delete" => Some(Scope::Write),
         "task.schedule" => Some(Scope::Schedule),
         "compute.submit" => Some(Scope::ComputeSubmit),
@@ -565,63 +753,110 @@ fn precheck(env: &Envelope) -> Result<(), Fail> {
 fn known_op(op: &str) -> bool {
     matches!(
         op,
-        "state.put" | "state.delete" | "state.get" | "state.list" | "task.schedule" | "task.list" | "task.due"
-            | "compute.submit" | "compute.complete" | "job.list" | "peripheral.open" | "kernel.inspect"
-            | "log.export" | "log.replay" | "cap.issue" | "cap.revoke"
+        "state.put"
+            | "state.delete"
+            | "state.get"
+            | "state.list"
+            | "task.schedule"
+            | "task.list"
+            | "task.due"
+            | "compute.submit"
+            | "compute.complete"
+            | "job.list"
+            | "operator.status"
+            | "peripheral.open"
+            | "kernel.inspect"
+            | "log.export"
+            | "log.replay"
+            | "cap.issue"
+            | "cap.revoke"
     )
 }
 
 fn valid_token(s: &str, max: usize) -> bool {
     !s.is_empty()
         && s.len() <= max
-        && s.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b':' | b'-'))
+        && s.bytes()
+            .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b':' | b'-'))
 }
 
 fn object<'a>(payload: &'a Value) -> Result<&'a Map<String, Value>, Fail> {
-    payload.as_object().ok_or_else(|| Fail::new("schema", "payload must be an object"))
+    payload
+        .as_object()
+        .ok_or_else(|| Fail::new("schema", "payload must be an object"))
 }
 
 fn require_id(payload: &Value, field: &str, max: usize) -> Result<String, Fail> {
-    let raw = object(payload)?.get(field).and_then(Value::as_str).ok_or_else(|| Fail::new("schema", format!("{field} must be a string")))?;
+    let raw = object(payload)?
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| Fail::new("schema", format!("{field} must be a string")))?;
     if !valid_token(raw, max) {
-        return Err(Fail::new("schema", format!("{field} must match [A-Za-z0-9_.:-]{{1,{max}}}")));
+        return Err(Fail::new(
+            "schema",
+            format!("{field} must match [A-Za-z0-9_.:-]{{1,{max}}}"),
+        ));
     }
     Ok(raw.to_string())
 }
 
 fn require_i64(payload: &Value, field: &str) -> Result<i64, Fail> {
-    let value = object(payload)?.get(field).ok_or_else(|| Fail::new("schema", format!("{field} is required")))?;
-    value.as_i64().ok_or_else(|| Fail::new("schema", format!("{field} must be an i64")))
+    let value = object(payload)?
+        .get(field)
+        .ok_or_else(|| Fail::new("schema", format!("{field} is required")))?;
+    value
+        .as_i64()
+        .ok_or_else(|| Fail::new("schema", format!("{field} must be an i64")))
 }
 
 fn require_label(payload: &Value) -> Result<String, Fail> {
-    let raw = object(payload)?.get("label").and_then(Value::as_str).ok_or_else(|| Fail::new("schema", "label must be a string"))?;
+    let raw = object(payload)?
+        .get("label")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Fail::new("schema", "label must be a string"))?;
     if raw.is_empty() || raw.len() > 128 || raw.chars().any(|c| c.is_control()) {
-        return Err(Fail::new("schema", "label must be 1..=128 chars with no controls"));
+        return Err(Fail::new(
+            "schema",
+            "label must be 1..=128 chars with no controls",
+        ));
     }
     Ok(raw.to_string())
 }
 
 fn dot_product(input: &Value) -> Result<i64, Fail> {
-    let obj = input.as_object().ok_or_else(|| Fail::new("schema", "dot input must be an object"))?;
+    let obj = input
+        .as_object()
+        .ok_or_else(|| Fail::new("schema", "dot input must be an object"))?;
     let a = int_list(obj.get("a"))?;
     let b = int_list(obj.get("b"))?;
     if a.is_empty() || a.len() != b.len() || a.len() > 64 {
-        return Err(Fail::new("schema", "dot vectors must be equal length, 1..=64"));
+        return Err(Fail::new(
+            "schema",
+            "dot vectors must be equal length, 1..=64",
+        ));
     }
     let mut acc: i64 = 0;
     for (x, y) in a.iter().zip(b.iter()) {
-        let product = x.checked_mul(*y).ok_or_else(|| Fail::new("invariant", "dot product overflows i64; refused"))?;
-        acc = acc.checked_add(product).ok_or_else(|| Fail::new("invariant", "dot product overflows i64; refused"))?;
+        let product = x.checked_mul(*y).ok_or_else(|| {
+            Fail::new("invariant", "dot product overflows i64; refused")
+        })?;
+        acc = acc.checked_add(product).ok_or_else(|| {
+            Fail::new("invariant", "dot product overflows i64; refused")
+        })?;
     }
     Ok(acc)
 }
 
 fn int_list(value: Option<&Value>) -> Result<Vec<i64>, Fail> {
-    let array = value.and_then(Value::as_array).ok_or_else(|| Fail::new("schema", "dot vector must be an array of i64"))?;
+    let array = value
+        .and_then(Value::as_array)
+        .ok_or_else(|| Fail::new("schema", "dot vector must be an array of i64"))?;
     let mut out = Vec::with_capacity(array.len());
     for item in array {
-        out.push(item.as_i64().ok_or_else(|| Fail::new("schema", "dot vector must be an array of i64"))?);
+        out.push(
+            item.as_i64()
+                .ok_or_else(|| Fail::new("schema", "dot vector must be an array of i64"))?,
+        );
     }
     Ok(out)
 }

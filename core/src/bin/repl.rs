@@ -1,16 +1,18 @@
-use kernel::Kernel;
-use std::io::{self, Read, Write};
+use kernel::{Kernel, DEMO_SEED};
+use std::io::{self, BufRead, Write};
 
 fn main() {
-    let seed = std::env::var("CORE_SEED").unwrap_or_else(|_| "layer-1-demo-seed".into());
-    let mut kernel = Kernel::boot(seed.as_bytes());
+    let mut kernel = Kernel::boot(DEMO_SEED);
     let mut out = io::stdout().lock();
-    writeln!(out, "{}", kernel.boot_record()).expect("stdout");
-    let mut input = String::new();
-    io::stdin().read_to_string(&mut input).expect("stdin");
-    for line in input.lines() {
-        let line = line.trim();
-        if line.is_empty() { continue; }
-        writeln!(out, "{}", kernel.dispatch_json(line)).expect("stdout");
+    let _ = writeln!(out, "{}", kernel.boot_record());
+    for line in io::stdin().lock().lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(_) => break,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "{}", kernel.dispatch_json(&line));
     }
 }

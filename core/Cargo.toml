@@ -13,6 +13,11 @@ crate-type = ["cdylib", "rlib"]
 name = "kernel-repl"
 path = "src/bin/repl.rs"
 
+[features]
+default = []
+# Layer 2. Off on iOS and Android today. On for Linux, macOS, workstation, server.
+mojo = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

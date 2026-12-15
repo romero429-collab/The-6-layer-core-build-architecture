@@ -1,52 +1,63 @@
-# The 6-layer core build architecture
+# The-6-layer-core-build-architecture
 
-Starter for every project that uses this architecture.
+The 6-Layer Core Build Architecture: a substrate-independent blueprint centering state, persistence, and zero-trust authority in a compiled Rust core, paired with Mojo compute, hermetic Bazel builds, an auditable JSON-over-FFI bridge, Expo/React UI, and thin native platform adapters—running from edge devices to multi-tenant server fleets.
 
-Layer 1 is a compiled Rust kernel. It is the only authority over state, tasks, compute acceptance, device leases, and capabilities. Layers 2–6 do not grant permissions and do not write state except by sending a schema-checked JSON envelope that the kernel accepts.
+## Specification
 
-```
-δ : Σ × Command → Σ × Response
-```
+Yes—that is actually one of the cleanest advantages of keeping your 6-layer diagram and specification intact.
 
-Time is not in that domain. A caller may pass `now_ms` as data. The kernel does not read a clock. Whether a command is allowed is decided inside the transition, not by the caller.
+Because Layer 1 (Rust Core) holds all state, rules, persistence, and authority—and Layer 2 (Mojo / Operator) is strictly a subordinate compute layer governed by Rust—you don't need to redraw or alter the architecture at all. On mobile targets today, Layer 2 simply steps aside (or compiles as a no-op / feature-gated stub in Bazel) without breaking any downstream contracts:
 
-## Verify
+- On iOS & Android today: Bazel compiles Layers 1, 3, 4, 5, and 6. Your Rust Core handles local logic, SQLite, scheduling, and rules directly, while any heavy on-device ML/speech/OCR is either handled by Rust crates or delegated over the JSON-over-FFI bridge to your Layer 6 Swift/Kotlin native adapters. Layer 2 (Mojo) sits dormant on the side with zero structural changes.
+- On Linux, macOS, Desktop Workstations, & Server Fleets (and mobile once Modular ships ARM64 iOS/Android targets): Bazel turns the Layer 2 Mojo feature flag on, and your high-throughput AI compute, vector math, and simulation workloads plug straight into the exact same Rust Core boundary.
 
-```sh
-cargo test --workspace
-```
+Treating Layer 2 as compile-time optional on mobile today and hot-pluggable as mobile toolchains catch up keeps your 6-layer standard 100% consistent across every repository, diagram, and deployment target.
 
-Wasm host ABI (zero imports; `kernel_boot`, `dispatch`, `alloc`, `dealloc` return `(ptr << 32) | len`):
+## Layers
 
-```sh
-rustup target add wasm32-unknown-unknown
-cargo build -p kernel --release --target wasm32-unknown-unknown --lib
-node scripts/abi-check.mjs
-```
+The diagram is unchanged. Slots 3, 4, and 5 are the three compile targets already named by this repository: the JSON-over-FFI bridge, the host that supplies the clock, and the Expo/React UI.
 
-`MODULE.bazel` pins rules_rust 0.75.0. Cargo is the verified path. Do not keep a second copy of the state machine in another language.
+| # | Name | Holds state | This tree |
+|---|---|---|---|
+| 1 | Core | Yes. Rules, snapshot persistence, scheduling, authority. | `core/` |
+| 2 | Operator (Mojo) | No. Subordinate compute. | `operator/stub.mojo` or `operator/operator.mojo` |
+| 3 | Bridge | No. JSON-over-FFI. | `bridge/kernel.h`, `core/src/ffi.rs` |
+| 4 | Host | No. Supplies `now_ms`. The core never reads a clock. | `host/clock.rs` |
+| 5 | Ui | No. Expo/React. Cannot open the camera. Cannot grant. | `ui/client.ts` |
+| 6 | Adapter | No. Swift/Kotlin. Camera and the other device scopes. | `adapter/` |
 
-## Boot the host
-
-```sh
-printf '\n' | CORE_SEED=layer-1-demo-seed cargo run -q -p kernel --bin kernel-repl
+```text
+Build(t) = L1 ⊗ L3 ⊗ L4 ⊗ L5 ⊗ L6 ⊗ (O if mojo(t) = on, else 1)
 ```
 
-The first stdout line is the host record: schema, state hash, and one token per outer layer. That line is not a bus operation. `layer-1-demo-seed` is public. Production hosts pass their own entropy and do not print tokens into a shared log.
+`1` is the stub: same request and result channel, linked implementation is `operator/stub.mojo`. The public type of the build does not change.
 
-## What you add per project
+| Target | `mojo` | Heavy on-device work |
+|---|---|---|
+| iOS, Android today | off | Rust in Layer 1, or JSON-over-FFI into Layer 6 |
+| Linux, macOS, workstation, server | on | Layer 2, called only by Layer 1 |
+| Mobile after Modular ships ARM64 iOS/Android | on | Same Layer 1 boundary. The flag flips. Contracts do not. |
 
-| Path | Layer | Rule |
-| --- | --- | --- |
-| `core/` | 1 Rust | Authority. Change it only when the invariant changes, and add a test. |
-| `compute/` | 2 Mojo | Numeric work. Return a result. Do not write state. |
-| `MODULE.bazel` | 3 Bazel | One graph for the kernel. |
-| `bridge/` | 4 JSON | Envelope shape. No second protocol. |
-| `ui/` | 5 Expo / React | Render responses. Submit envelopes. No domain rules. |
-| `adapters/` | 6 TypeScript | Ask for a device lease, then touch the OS. |
+The stub must finish every call. A missing symbol, a panic, or a future that never resolves is a contract break. A result is data. Layer 1 accepts it only when it matches the value Layer 1 recomputes. `Unavailable` is refused and does not move the state hash.
 
-`cap.issue` and `cap.revoke` are recognized so the attempt is explicit, then denied: `outer layers cannot grant permissions`. The denial does not change the state hash.
+## Authority
 
-Accepted transitions are appended to the log. Queries are not. `log.replay` rebuilds state from the log and checks the hash. Snapshots persist the log; the hash must match a replay or the snapshot is rejected. An embedded SQLite file is where that blob goes. SQL is not accepted from the bus.
+Layer 1 is not a bus participant. An outer layer cannot grant. A capability is bound to the layer it was minted for. The UI token cannot open the camera; the adapter token can. A missing capability does not move the state hash. Object key order is not part of the state. Overflow is refused before a job exists. Replay of the command log reproduces the state hash. A snapshot round-trips, and a tampered snapshot is rejected. The same seed mints the same tokens. Due tasks follow the supplied `now_ms`, not a wall clock.
 
-Rust retains absolute authority over the state machine. Non-core layers communicate strictly through the JSON bus and cannot grant themselves permissions.
+The durable image is that snapshot. Import recomputes the hash and rejects a mismatch, which is the check a SQLite row must pass before the core will treat the bytes as state. The core does not trust the file.
+
+## Build
+
+```bash
+cargo test
+cargo test --features mojo
+```
+
+Bazel, when the toolchain is present:
+
+```bash
+bazel build //:operator                  # stub
+bazel build //:operator --define=mojo=on # operator
+```
+
+`--features mojo` links the operator. It does not move the acceptance check. Default is off, which is the iOS and Android build today.

@@ -5,4 +5,5 @@ mod ffi;
 mod hashutil;
 mod kernel;
 
-pub use kernel::{Kernel, Layer, DEMO_SEED};
+pub use hashutil::hash_strings;
+pub use kernel::{mojo_linked, Kernel, Layer, DEMO_SEED};

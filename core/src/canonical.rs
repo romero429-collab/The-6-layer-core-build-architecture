@@ -1,29 +1,23 @@
+//! Object key order is not part of the state. Objects are emitted with sorted keys.
+
 use serde_json::{Map, Value};
 
 pub fn canonical_json(value: &Value) -> String {
-    match value {
-        Value::Null => "null".to_string(),
-        Value::Bool(true) => "true".to_string(),
-        Value::Bool(false) => "false".to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()),
-        Value::Array(items) => {
-            let parts: Vec<String> = items.iter().map(canonical_json).collect();
-            format!("[{}]", parts.join(","))
-        }
-        Value::Object(map) => canonical_object(map),
-    }
+    serde_json::to_string(&normalize(value)).unwrap_or_else(|_| "null".to_string())
 }
 
-fn canonical_object(map: &Map<String, Value>) -> String {
-    let mut keys: Vec<&String> = map.keys().collect();
-    keys.sort();
-    let parts: Vec<String> = keys
-        .into_iter()
-        .map(|key| {
-            let encoded = serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string());
-            format!("{encoded}:{}", canonical_json(&map[key]))
-        })
-        .collect();
-    format!("{{{}}}", parts.join(","))
+fn normalize(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = Map::new();
+            for key in keys {
+                out.insert(key.clone(), normalize(&map[key]));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(normalize).collect()),
+        other => other.clone(),
+    }
 }

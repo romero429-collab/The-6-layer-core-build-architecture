@@ -1,0 +1,19 @@
+# Hermetic selection of Layer 2. Default is the stub.
+#   bazel build //:operator
+#   bazel build //:operator --define=mojo=on
+# Layers 1, 3, 4, 5, and 6 do not depend on which file is selected.
+
+config_setting(
+    name = "mojo_on",
+    define_values = {"mojo": "on"},
+)
+
+genrule(
+    name = "operator",
+    srcs = select({
+        ":mojo_on": ["operator/operator.mojo"],
+        "//conditions:default": ["operator/stub.mojo"],
+    }),
+    outs = ["operator_selected.mojo"],
+    cmd = "cp $(SRCS) $@",
+)
