@@ -42,14 +42,11 @@
     },
     "layer2_kernel_ops": {
       "type": "object",
-      "required": ["dot", "int_dot", "vector_dot", "cosine_similarity", "matmul_q8", "stream_step"],
+      "required": ["dot", "vector_dot", "cosine_similarity", "matmul_q8", "stream_step"],
       "additionalProperties": false,
       "properties": {
         "dot": {
-          "description": "Integer product Layer 1 commits. [1,2]·[3,4]=11."
-        },
-        "int_dot": {
-          "description": "Alias of dot. Same integer. Same commit rule."
+          "description": "Integer product Layer 1 commits. The op name is dot. [1,2]·[3,4]=11."
         },
         "vector_dot": {
           "description": "Advisory. Scaled by 10^5. Not committed."

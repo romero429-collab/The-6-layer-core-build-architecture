@@ -1,6 +1,6 @@
 //! Synthetic Layer 2 for iOS and Android.
 //! Handshake code 1. Native Mojo is 2. The stub is 0.
-//! `dot` and its alias `int_dot` are the only results Layer 1 can commit.
+//! `dot` is the only result Layer 1 will commit.
 //! Float results are scaled by 10^5 and are not written into the state hash.
 //! The arithmetic is portable on purpose. A Metal or NEON matmul would make
 //! those integers depend on the device, and log.replay would diverge.
@@ -17,10 +17,9 @@ static ARENA_CEILING: AtomicUsize = AtomicUsize::new(MAX_MOBILE_ARENA_BYTES);
 static THERMAL_LEVEL: AtomicU8 = AtomicU8::new(0);
 static AVAILABLE_MB: AtomicU32 = AtomicU32::new(2048);
 
-/// `dot` is first because that is the kernel contract. `int_dot` is the same product.
+/// `dot` is the kernel contract. The other names are advisory and are not committed.
 pub const KERNEL_OPS: &[&str] = &[
     "dot",
-    "int_dot",
     "vector_dot",
     "cosine_similarity",
     "matmul_q8",
@@ -117,7 +116,7 @@ fn run_kernel_op(kernel_op: &str, input_json: &str) -> Result<String, &'static s
     }
     let ceiling = current_ceiling().ok_or("RESOURCE_THROTTLED")?;
     match kernel_op {
-        "dot" | "int_dot" => integer_dot(kernel_op, input_json, ceiling),
+        "dot" => integer_dot(kernel_op, input_json, ceiling),
         "vector_dot" | "cosine_similarity" => float_pair(kernel_op, input_json, ceiling),
         "matmul_q8" => matmul(input_json, ceiling),
         "stream_step" => stream_step(input_json, ceiling),
@@ -141,7 +140,7 @@ fn integer_dot(op: &str, input_json: &str, ceiling: usize) -> Result<String, &'s
     };
     release(bytes);
     Ok(format!(
-        "{{\"status\":\"ok\",\"engine\":\"synthetic_mojo_mobile\",\"handshake_code\":1,\"kernel_op\":\"{op}\",\"value\":{value},\"committable_int\":{value},\"backend\":\"{}\"}}",
+        "{{\"status\":\"ok\",\"engine\":\"synthetic_mojo_mobile\",\"handshake_code\":1,\"kernel_op\":\"{op}\",\"value\":{value},\"backend\":\"{}\"}}",
         backend_label()
     ))
 }
@@ -347,11 +346,8 @@ mod tests {
         core_build_update_device_pressure(0, 2048);
         let out = exec("dot", r#"{"a":[1,2],"b":[3,4]}"#);
         assert!(out.contains("\"value\":11"));
-        assert!(out.contains("\"committable_int\":11"));
         assert!(out.contains("\"kernel_op\":\"dot\""));
-        let alias = exec("int_dot", r#"{"a":[1,2],"b":[3,4]}"#);
-        assert!(alias.contains("\"committable_int\":11"));
-        assert!(alias.contains("\"kernel_op\":\"int_dot\""));
+        assert!(!out.contains("committable_int"));
     }
 
     #[test]
