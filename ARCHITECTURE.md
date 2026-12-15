@@ -9,7 +9,7 @@ A capability is bound to one layer. Presenting it as another layer is denied. No
 | 1 | core | Not a bus participant. Owns state, the log, and the tokens. |
 | 2 | operator | Read, and complete a job. Native Mojo returns handshake 2. Synthetic mobile returns 1. The stub returns 0 and the job goes to the bridge. |
 | 3 | bridge | Read. Completes a job only when the route is the bridge. |
-| 4 | host | Read, schedule, and the handshake. Supplies `now_ms`. Holds no state. |
+| 4 | host | Read, schedule, and the handshake. Supplies `now_ms`. Holds no state. The process is `core-host`. It opens only the outer door. |
 | 5 | ui | Read, write, schedule, and submit compute. Cannot open a device. |
 | 6 | adapter | Read, and `peripheral.open`. |
 

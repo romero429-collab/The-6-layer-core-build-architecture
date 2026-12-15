@@ -1,0 +1,16 @@
+[package]
+name = "core-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Layer 4. Boots the kernel and exposes only the outer door."
+
+[[bin]]
+name = "core-host"
+path = "src/main.rs"
+
+[dependencies]
+kernel = { path = "../core" }
+synthetic_layer2 = { path = "../operator/synthetic_mobile" }
+serde_json = "1"

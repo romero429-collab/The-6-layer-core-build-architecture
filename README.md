@@ -56,6 +56,15 @@ Layer 1 is not a bus participant. An outer layer cannot grant. A capability is b
 
 The durable image is that snapshot. Import recomputes the hash and rejects a mismatch, which is the check a SQLite row must pass before the core will treat the bytes as state. The core does not trust the file.
 
+## Host
+
+`core-host` is Layer 4. It boots the kernel, misses the device probe on purpose, then registers handshake `1` (synthetic) or `0` (stub). The boot line has no seed and no token. The client cannot pass `capability`. `compute.complete` is not a client op: on handshake `1` the process runs `dot` in the establishment and Layer 1 recomputes the product. On handshake `0` the job stays pending on the bridge. Advisory ops and pressure never enter the hash. The inner lock is not opened.
+
+```bash
+cargo run -p core-host -- --handshake 1
+cargo test -p core-host
+```
+
 ## Build
 
 One Bazel ruleset, not a second plugin. `//bazel:defs.bzl` is the package. It compiles Layer 2 with `rules_mojo` on desktop and server, and [operator/synthetic_mobile](operator/synthetic_mobile) on iOS and Android. The C stub remains `//:core_build_layer2_mobile_stub`. It does not compile a second copy of Layer 1, and it does not put the Mojo library in the Rust crate's deps. The host links `//:core_build_layer2` beside `//core:kernel`.
@@ -76,6 +85,7 @@ The Layer 4 HTTP gateway is `start_opt_in_http_gateway`. `enabled` defaults to `
 
 ```bash
 cargo test
+cargo test -p core-host
 cargo test --features mojo
 bazel test //operator/synthetic_mobile:synthetic_layer2_test
 bazel test //schemas:bridge_schema_parity_test
