@@ -17,3 +17,10 @@ genrule(
     outs = ["operator_selected.mojo"],
     cmd = "cp $(SRCS) $@",
 )
+
+genrule(
+    name = "mobile_plugin",
+    srcs = ["operator/mobile_plugin.mojo"],
+    outs = ["mobile_plugin_selected.mojo"],
+    cmd = "cp $(SRCS) $@",
+)

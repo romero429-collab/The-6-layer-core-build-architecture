@@ -1,4 +1,4 @@
-use kernel::{Kernel, Layer, DEMO_SEED};
+use kernel::{mojo_linked, Kernel, Layer, DEMO_SEED};
 use serde_json::{json, Value};
 
 fn boot() -> Kernel {
@@ -232,4 +232,80 @@ fn snapshot_roundtrip_and_tamper_detection() {
     let mut tampered = snapshot.clone();
     tampered = tampered.replacen(r#""n":3"#, r#""n":4"#, 1);
     assert!(Kernel::import_snapshot(&tampered).is_err());
+}
+
+#[test]
+fn mobile_handshake_failure_uses_the_layer3_router() {
+    let mut kernel = boot();
+    let failed = send(
+        &mut kernel,
+        "hs",
+        Layer::Host,
+        "operator.handshake",
+        json!({"target": "mobile"}),
+    );
+    assert!(failed["ok"].as_bool().unwrap());
+    assert_eq!(failed["result"]["handshake"], "fail");
+    assert_eq!(failed["result"]["via"], "bridge");
+    assert_eq!(failed["result"]["probe_expected"], 2);
+
+    let submit = send(
+        &mut kernel,
+        "job",
+        Layer::Ui,
+        "compute.submit",
+        json!({"id": "dot1", "op": "dot", "input": {"a": [1, 2], "b": [3, 4]}}),
+    );
+    assert!(submit["ok"].as_bool().unwrap());
+    assert_eq!(submit["result"]["via"], "bridge");
+
+    let operator = send(
+        &mut kernel,
+        "op",
+        Layer::Operator,
+        "compute.complete",
+        json!({"id": "dot1", "output": {"value": 11}}),
+    );
+    assert!(!operator["ok"].as_bool().unwrap());
+    assert_eq!(code(&operator), Some("denied"));
+
+    let bridged = send(
+        &mut kernel,
+        "br",
+        Layer::Bridge,
+        "compute.complete",
+        json!({"id": "dot1", "output": {"value": 11}}),
+    );
+    assert!(bridged["ok"].as_bool().unwrap());
+    assert_eq!(bridged["result"]["via"], "bridge");
+    assert_eq!(bridged["result"]["checked_by"], "core");
+    assert_eq!(bridged["result"]["value"], 11);
+
+    let replay = send(&mut kernel, "replay", Layer::Bridge, "log.replay", json!({}));
+    assert_eq!(replay["result"]["match"], true);
+    assert_eq!(replay["result"]["replay_hash"], kernel.state_hash());
+}
+
+#[test]
+fn mobile_plugin_handshake_passes_only_when_the_probe_matches() {
+    let mut kernel = boot();
+    let body = send(
+        &mut kernel,
+        "hs",
+        Layer::Host,
+        "operator.handshake",
+        json!({"target": "mobile", "probe": 2}),
+    );
+    assert!(body["ok"].as_bool().unwrap());
+    if mojo_linked() {
+        assert_eq!(body["result"]["handshake"], "pass");
+        assert_eq!(body["result"]["via"], "operator");
+    } else {
+        assert_eq!(body["result"]["handshake"], "fail");
+        assert_eq!(body["result"]["via"], "bridge");
+    }
+    let status = send(&mut kernel, "st", Layer::Host, "operator.status", json!({}));
+    assert_eq!(status["result"]["handshake"], body["result"]["handshake"]);
+    assert_eq!(status["result"]["via"], body["result"]["via"]);
+    assert_ne!(status["result"]["via"], "unavailable");
 }

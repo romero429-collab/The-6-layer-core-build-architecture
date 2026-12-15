@@ -70,6 +70,22 @@ pub fn mojo_linked() -> bool {
     cfg!(feature = "mojo")
 }
 
+/// Probe the mobile plugin must complete: dot([1, 1], [1, 1]) = 2.
+/// The core computes this. The plugin does not get to choose the expected value.
+const HANDSHAKE_PROBE: &str = r#"{"a":[1,1],"b":[1,1]}"#;
+
+fn handshake_expected() -> i64 {
+    let input: Value = serde_json::from_str(HANDSHAKE_PROBE).expect("probe is valid json");
+    match dot_product(&input) {
+        Ok(value) => value,
+        Err(fail) => panic!("probe refused: {}", fail.detail),
+    }
+}
+
+fn default_via() -> String {
+    "operator".to_string()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Scope {
     Read,
@@ -78,6 +94,7 @@ enum Scope {
     ComputeSubmit,
     ComputeComplete,
     Peripheral,
+    Handshake,
 }
 
 impl Scope {
@@ -89,6 +106,7 @@ impl Scope {
             Scope::ComputeSubmit => "compute.submit",
             Scope::ComputeComplete => "compute.complete",
             Scope::Peripheral => "peripheral",
+            Scope::Handshake => "operator.handshake",
         }
     }
 }
@@ -112,6 +130,7 @@ struct Job {
     input: Value,
     status: String,
     output: Option<Value>,
+    route: String,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -173,6 +192,9 @@ pub struct Kernel {
     log: Vec<Logged>,
     denials: Vec<Denial>,
     tokens: BTreeMap<&'static str, String>,
+    target: String,
+    handshake: String,
+    via: String,
 }
 
 impl Kernel {
@@ -189,6 +211,9 @@ impl Kernel {
             log: Vec::new(),
             denials: Vec::new(),
             tokens: BTreeMap::new(),
+            target: "unset".to_string(),
+            handshake: "pending".to_string(),
+            via: default_via(),
         };
         kernel.mint(
             Layer::Ui,
@@ -202,7 +227,7 @@ impl Kernel {
         kernel.mint(Layer::Adapter, &[Scope::Read, Scope::Peripheral]);
         kernel.mint(Layer::Operator, &[Scope::Read, Scope::ComputeComplete]);
         kernel.mint(Layer::Bridge, &[Scope::Read]);
-        kernel.mint(Layer::Host, &[Scope::Read, Scope::Schedule]);
+        kernel.mint(Layer::Host, &[Scope::Read, Scope::Schedule, Scope::Handshake]);
         kernel
     }
 
@@ -324,6 +349,10 @@ impl Kernel {
         lines.push_str(&format!("schema {}\n", self.schema));
         lines.push_str(&format!("counter {}\n", self.token_counter));
         lines.push_str(&format!("mojo {}\n", u8::from(mojo_linked())));
+        lines.push_str(&format!(
+            "route {} {} {}\n",
+            self.target, self.handshake, self.via
+        ));
         for (key, value) in &self.kv {
             lines.push_str(&format!("kv {key} {}\n", canonical_json(value)));
         }
@@ -338,9 +367,10 @@ impl Kernel {
         for job in self.jobs.values() {
             let output = job.output.clone().unwrap_or(Value::Null);
             lines.push_str(&format!(
-                "job {} {} {} {} {}\n",
+                "job {} {} {} {} {} {}\n",
                 job.id,
                 job.status,
+                job.route,
                 job.op,
                 canonical_json(&job.input),
                 canonical_json(&output)
@@ -418,6 +448,9 @@ impl Kernel {
                 ),
             ));
         }
+        if env.op == "compute.complete" {
+            return self.authorize_completion(env);
+        }
         let scope = scope_for(&env.op).expect("op was prechecked");
         if !cap.scopes.contains(&scope) {
             return Err(Fail::new(
@@ -426,6 +459,67 @@ impl Kernel {
             ));
         }
         Ok(())
+    }
+
+    fn authorize_completion(&self, env: &Envelope) -> Result<(), Fail> {
+        let id = env
+            .payload
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let route = match self.jobs.get(id).map(|job| job.route.as_str()) {
+            Some(route) => route,
+            None => return Err(Fail::new("not_found", format!("no job '{id}'"))),
+        };
+        match (env.layer.as_str(), route) {
+            ("bridge", "bridge") => Ok(()),
+            ("operator", "operator") => Ok(()),
+            ("operator", "bridge") => Err(Fail::new(
+                "denied",
+                "job was routed through the layer 3 bridge",
+            )),
+            ("bridge", _) => Err(Fail::new(
+                "denied",
+                "layer 3 router is not the route for this job",
+            )),
+            _ => Err(Fail::new(
+                "denied",
+                format!(
+                    "layer '{}' cannot complete a job routed via '{route}'",
+                    env.layer
+                ),
+            )),
+        }
+    }
+
+    fn handshake(&mut self, payload: &Value) -> Result<Value, Fail> {
+        let target = payload
+            .get("target")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Fail::new("schema", "target must be mobile or desktop"))?;
+        if target != "mobile" && target != "desktop" {
+            return Err(Fail::new("schema", "target must be mobile or desktop"));
+        }
+        let (handshake, via) = if target == "mobile" {
+            let probe = payload.get("probe").and_then(Value::as_i64);
+            if mojo_linked() && probe == Some(handshake_expected()) {
+                ("pass", "operator")
+            } else {
+                ("fail", "bridge")
+            }
+        } else {
+            ("skipped", "operator")
+        };
+        self.target = target.to_string();
+        self.handshake = handshake.to_string();
+        self.via = via.to_string();
+        Ok(json!({
+            "target": target,
+            "handshake": handshake,
+            "via": via,
+            "probe_expected": handshake_expected(),
+            "plugin": "operator/mobile_plugin.mojo",
+        }))
     }
 
     fn transition(&mut self, op: &str, payload: &Value, layer: &str) -> Result<Value, Fail> {
@@ -443,7 +537,8 @@ impl Kernel {
             "compute.submit" => self.submit_job(payload),
             "compute.complete" => self.complete_job(payload),
             "job.list" => Ok(json!({ "jobs": self.jobs.values().cloned().collect::<Vec<_>>() })),
-            "operator.status" => Ok(operator_status()),
+            "operator.status" => Ok(operator_status_of(&self.target, &self.handshake, &self.via)),
+            "operator.handshake" => self.handshake(payload),
             "peripheral.open" => self.open_peripheral(payload, layer),
             "kernel.inspect" => Ok(self.inspect()),
             "log.export" => Ok(json!({ "log": self.log })),
@@ -521,6 +616,7 @@ impl Kernel {
             .ok_or_else(|| Fail::new("schema", "compute.submit requires input"))?;
         // Refuse overflow before a job exists. The operator is not consulted.
         let _ = dot_product(&input)?;
+        let route = self.via.clone();
         self.jobs.insert(
             id.clone(),
             Job {
@@ -529,12 +625,13 @@ impl Kernel {
                 input,
                 status: "pending".to_string(),
                 output: None,
+                route: route.clone(),
             },
         );
         Ok(json!({
             "id": id,
             "status": "pending",
-            "operator": if mojo_linked() { "mojo" } else { "rust-fallback" },
+            "via": route,
         }))
     }
 
@@ -557,12 +654,6 @@ impl Kernel {
             .get("output")
             .cloned()
             .ok_or_else(|| Fail::new("schema", "compute.complete requires output"))?;
-        if output.get("unavailable").and_then(Value::as_bool) == Some(true) {
-            return Err(Fail::new(
-                "unavailable",
-                "operator stub returned Unavailable; core did not accept it",
-            ));
-        }
         let got = output.get("value").and_then(Value::as_i64).ok_or_else(|| {
             Fail::new("schema", "output.value must be an i64")
         })?;
@@ -573,12 +664,14 @@ impl Kernel {
             ));
         }
         let job = self.jobs.get_mut(&id).expect("job exists");
+        let route = job.route.clone();
         job.status = "complete".to_string();
         job.output = Some(output);
         Ok(json!({
             "id": id,
             "status": "complete",
             "value": expected,
+            "via": route,
             "checked_by": "core",
         }))
     }
@@ -687,11 +780,14 @@ impl Kernel {
     }
 }
 
-fn operator_status() -> Value {
+fn operator_status_of(target: &str, handshake: &str, via: &str) -> Value {
     json!({
-        "available": mojo_linked(),
-        "implementation": if mojo_linked() { "mojo" } else { "unavailable" },
+        "target": target,
+        "handshake": handshake,
+        "via": via,
+        "mojo_linked": mojo_linked(),
         "acceptance": "core",
+        "plugin": "operator/mobile_plugin.mojo",
     })
 }
 
@@ -704,6 +800,7 @@ fn is_mutation(op: &str) -> bool {
             | "compute.submit"
             | "compute.complete"
             | "peripheral.open"
+            | "operator.handshake"
     )
 }
 
@@ -718,6 +815,7 @@ fn scope_for(op: &str) -> Option<Scope> {
         | "log.export"
         | "log.replay"
         | "operator.status" => Some(Scope::Read),
+        "operator.handshake" => Some(Scope::Handshake),
         "state.put" | "state.delete" => Some(Scope::Write),
         "task.schedule" => Some(Scope::Schedule),
         "compute.submit" => Some(Scope::ComputeSubmit),
@@ -764,6 +862,7 @@ fn known_op(op: &str) -> bool {
             | "compute.complete"
             | "job.list"
             | "operator.status"
+            | "operator.handshake"
             | "peripheral.open"
             | "kernel.inspect"
             | "log.export"

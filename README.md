@@ -38,7 +38,17 @@ Build(t) = L1 ⊗ L3 ⊗ L4 ⊗ L5 ⊗ L6 ⊗ (O if mojo(t) = on, else 1)
 | Linux, macOS, workstation, server | on | Layer 2, called only by Layer 1 |
 | Mobile after Modular ships ARM64 iOS/Android | on | Same Layer 1 boundary. The flag flips. Contracts do not. |
 
-The stub must finish every call. A missing symbol, a panic, or a future that never resolves is a contract break. A result is data. Layer 1 accepts it only when it matches the value Layer 1 recomputes. `Unavailable` is refused and does not move the state hash.
+The stub must finish every call. A missing symbol, a panic, or a future that never resolves is a contract break. A result is data. Layer 1 accepts it only when it matches the value Layer 1 recomputes.
+
+## Mobile handshake
+
+A missing plugin is not an unavailable state. The host tells Layer 1 whether the process is mobile. On mobile, Layer 1 runs one probe: `dot([1, 1], [1, 1]) = 2`. The answer has to come from the linked plugin, [operator/mobile_plugin.mojo](operator/mobile_plugin.mojo).
+
+- Probe matches and the Mojo feature is linked: handshake `pass`, later jobs route to the operator.
+- Probe missing, wrong, or the plugin is not linked: handshake `fail`. Layer 1's Layer 3 router carries the job. The bridge may complete it. The operator may not. The core still checks the product.
+- Desktop skips the probe. Jobs stay on the operator channel. Rust in Layer 1 still does the acceptance check.
+
+The route is part of the state hash. Replay reproduces it.
 
 ## Authority
 
