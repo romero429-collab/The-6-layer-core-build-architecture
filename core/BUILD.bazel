@@ -1,0 +1,29 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "kernel",
+    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
+    aliases = aliases(),
+    crate_name = "kernel",
+    crate_root = "src/lib.rs",
+    edition = "2021",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    visibility = ["//visibility:public"],
+    deps = all_crate_deps(normal = True),
+)
+
+rust_binary(
+    name = "kernel-repl",
+    srcs = ["src/bin/repl.rs"],
+    edition = "2021",
+    deps = [":kernel"],
+)
+
+rust_test(
+    name = "authority",
+    srcs = ["tests/authority.rs"],
+    crate_root = "tests/authority.rs",
+    edition = "2021",
+    deps = [":kernel"],
+)

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/romero429-collab/The-6-layer-core-build-architecture/bridge/envelope.schema.json",
+  "title": "Bus envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "id", "layer", "op", "payload"],
+  "properties": {
+    "v": { "const": 1 },
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,64}$" },
+    "layer": { "enum": ["ui", "adapter", "compute", "gateway"] },
+    "op": { "type": "string", "minLength": 1 },
+    "payload": { "type": "object" },
+    "capability": { "type": ["string", "null"] }
+  }
+}
