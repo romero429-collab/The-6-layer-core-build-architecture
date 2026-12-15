@@ -1,19 +1,35 @@
-/* Mobile stub of the Layer 2 plugin.
- * The desktop build does not use this file. mojo_shared_library exports
- * handshake from operator/mobile_plugin.mojo.
- * This stub returns 0. The core's probe expects 2, so a linked stub fails
- * the plugin handshake and Layer 1 routes the job through the bridge.
+/* Layer 2 C ABI.
+ * core_build_plugin_handshake:
+ *   2  native Mojo (Linux, macOS, server)
+ *   1  synthetic mobile operator (iOS, Android)
+ *   0  stub. Layer 1 routes the job through the bridge.
+ * The device probe is a separate check: dot([1, 1], [1, 1]) = 2.
+ * core_build_mojo_execute returns a candidate. Layer 1 commits it only
+ * when the integer matches the product Layer 1 recomputes.
+ * On iOS, a static archive of these symbols needs -force_load. Xcode
+ * strips archives that Swift does not reference by name.
  */
 #ifndef CORE_BUILD_OPERATOR_ABI_H
 #define CORE_BUILD_OPERATOR_ABI_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+#define CORE_BUILD_HANDSHAKE_STUB 0
+#define CORE_BUILD_HANDSHAKE_SYNTHETIC 1
+#define CORE_BUILD_HANDSHAKE_MOJO 2
+
 int64_t core_build_plugin_handshake(void);
+
+int32_t core_build_mojo_execute(
+    const char *kernel_op,
+    const char *input_json,
+    char *output_buf,
+    size_t output_buf_len);
 
 #ifdef __cplusplus
 }

@@ -539,8 +539,10 @@ impl Kernel {
                     "device"
                 }
                 ("fail", "pending") => {
-                    let pass = match crate::compute::linked_plugin_code() {
-                        Some(code) => code == expected,
+                    let code = crate::compute::linked_plugin_code();
+                    let pass = match code {
+                        Some(2) | Some(1) => true,
+                        Some(_) => false,
                         None => mojo_linked() && probe == Some(expected),
                     };
                     if pass {
@@ -560,6 +562,18 @@ impl Kernel {
             "plugin" => self.plugin.as_str(),
             _ => "skipped",
         };
+        let backend = if stage == "plugin" {
+            match crate::compute::linked_plugin_code() {
+                Some(1) if self.plugin == "pass" => "synthetic",
+                Some(2) if self.plugin == "pass" => "mojo",
+                None if self.plugin == "pass" => "mojo",
+                _ => "bridge",
+            }
+        } else if self.via == "operator" {
+            "operator"
+        } else {
+            "pending"
+        };
         Ok(json!({
             "target": self.target,
             "stage": stage,
@@ -567,6 +581,7 @@ impl Kernel {
             "device": self.device,
             "plugin": self.plugin,
             "via": self.via,
+            "backend": backend,
             "probe_expected": expected,
             "plugin_path": "operator/mobile_plugin.mojo",
         }))

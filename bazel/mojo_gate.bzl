@@ -1,8 +1,8 @@
 """Build-time gate for Layer 2.
 
-Desktop and server compile the Mojo plugin. iOS and Android do not invoke
-the Mojo compiler. The runtime handshake is a separate step: device, then
-this plugin, then the Layer 3 bridge.
+Desktop and server compile the Mojo plugin (handshake code 2).
+iOS and Android link the synthetic operator (handshake code 1).
+The C stub (handshake code 0) stays as an explicit fallback target.
 """
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
@@ -51,8 +51,8 @@ def mojo_compute_layer(
         hdrs = stub_hdrs,
         includes = ["operator/include"],
         deps = select({
-            "@platforms//os:ios": [":" + name + "_mobile_stub"],
-            "@platforms//os:android": [":" + name + "_mobile_stub"],
+            "@platforms//os:ios": ["//operator/synthetic_mobile:synthetic_layer2"],
+            "@platforms//os:android": ["//operator/synthetic_mobile:synthetic_layer2"],
             "//conditions:default": [":" + name + "_mojo_impl"],
         }),
         visibility = visibility,

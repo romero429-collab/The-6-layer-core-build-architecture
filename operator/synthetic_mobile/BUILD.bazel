@@ -1,0 +1,31 @@
+load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_static_library", "rust_test")
+
+# iOS and Android link this. Handshake code is 1.
+# The host must pass -force_load on iOS or the static archive is stripped.
+rust_static_library(
+    name = "synthetic_layer2",
+    srcs = ["src/lib.rs"],
+    crate_name = "synthetic_layer2",
+    edition = "2021",
+    visibility = ["//visibility:public"],
+)
+
+# Android 15 shared object. 16 KB page alignment.
+rust_shared_library(
+    name = "synthetic_layer2_android",
+    srcs = ["src/lib.rs"],
+    crate_name = "synthetic_layer2_android",
+    edition = "2021",
+    rustc_flags = [
+        "-C",
+        "link-arg=-Wl,-z,max-page-size=16384",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "synthetic_layer2_test",
+    srcs = ["src/lib.rs"],
+    crate_name = "synthetic_layer2",
+    edition = "2021",
+)

@@ -45,8 +45,8 @@ The stub must finish every call. A missing symbol, a panic, or a future that nev
 Two probes, in order. The same value both times: `dot([1, 1], [1, 1]) = 2`. Layer 3 is not used until both have failed.
 
 1. Device. The host runs the probe on the mobile device itself. A match routes later jobs to the operator and skips the plugin. A miss leaves the route `pending`.
-2. Plugin. Tried only after the device miss. The probe has to match and the Mojo feature has to be linked, which is [operator/mobile_plugin.mojo](operator/mobile_plugin.mojo). A match routes to the operator.
-3. Bridge. If the plugin also misses, Layer 1 routes the job through Layer 3. The bridge may complete it. The operator may not. The core still checks the product.
+2. Plugin. Tried only after the device miss. A registered `core_build_plugin_handshake` decides the backend: `2` is native Mojo, `1` is the synthetic mobile operator, `0` is the stub. With nothing registered, the JSON probe has to be 2 and the Mojo feature has to be linked. `1` and `2` both route to the operator. The state hash does not record which one. `0` fails.
+3. Bridge. If the plugin also misses, Layer 1 routes the job through Layer 3. The bridge may complete it. The operator may not. The core still checks the integer product. Floats are not committed.
 
 A job submitted while the route is `pending` is refused and no job is stored. Desktop skips both probes. The route is part of the state hash, so replay runs the two probes in the same order.
 
