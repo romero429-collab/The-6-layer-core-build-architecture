@@ -58,16 +58,16 @@ The durable image is that snapshot. Import recomputes the hash and rejects a mis
 
 ## Build
 
+One Bazel ruleset, not a second plugin. `//bazel:defs.bzl` is the package. It compiles Layer 2 with `rules_mojo` on desktop and server, and a C stub on iOS and Android, because those platforms have no Mojo compiler. It does not compile a second copy of Layer 1, and it does not put the Mojo library in the Rust crate's deps: `mojo_shared_library` provides `CcInfo`, not a crate. The host links `//:core_build_layer2` beside `//core:kernel`.
+
+That select is build time. The runtime sequence is unchanged: device probe, then [operator/mobile_plugin.mojo](operator/mobile_plugin.mojo), then the Layer 3 bridge.
+
 ```bash
 cargo test
 cargo test --features mojo
+bazel build //:core_build_layer2_mobile_stub
+bazel build //:core_build_layer2
+bazel build //core:kernel
 ```
 
-Bazel, when the toolchain is present:
-
-```bash
-bazel build //:operator                  # stub
-bazel build //:operator --define=mojo=on # operator
-```
-
-`--features mojo` links the operator. It does not move the acceptance check. Default is off, which is the iOS and Android build today.
+`--features mojo` links the operator into the Rust crate. It does not move the acceptance check. Default is off, which is the iOS and Android build today. The resolved modules are `platforms` 1.1.0, `rules_cc` 0.2.17, `rules_python` 1.7.0, `rules_mojo` 0.8.0, and `rules_rust` 0.75.0.
