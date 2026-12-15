@@ -58,39 +58,9 @@ fn handle_jsonrpc(capability: &str, raw: &str) -> String {
     };
     let id = value.get("id").cloned().unwrap_or(Value::Null);
     let method = value.get("method").and_then(Value::as_str).unwrap_or("");
-    if method == "initialize" {
-        return json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {
-                "protocolVersion": "2025-11-25",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "layer1-mcp", "version": "0.1.0"}
-            }
-        })
-        .to_string();
-    }
-    if method != "tools/call" {
-        return rpc_error(id, -32601, "method not found");
-    }
-    let name = value
-        .pointer("/params/name")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let arguments = value
-        .pointer("/params/arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let kernel = kernel();
-    let known = {
-        let guard = kernel.lock().expect("kernel lock");
-        guard.has_scope(capability, "read")
-            || guard.has_scope(capability, "schedule")
-            || guard.has_scope(capability, "compute.submit")
-            || guard.has_scope(capability, "write")
-    };
-    if !known && capability != "internal" {
-        let has_any = {
+    if method == "initialize" || method == "tools/list" || method == "tools/call" {
+        let kernel = kernel();
+        let known = {
             let guard = kernel.lock().expect("kernel lock");
             [
                 crate::kernel::Layer::Ui,
@@ -102,51 +72,17 @@ fn handle_jsonrpc(capability: &str, raw: &str) -> String {
             .iter()
             .any(|layer| guard.token(*layer) == Some(capability))
         };
-        if !has_any {
-            audit().record("ffi", "unknown", name, "SECURITY_DENIED", "unknown capability");
+        if !known {
+            audit().record("ffi", "ffi", method, "SECURITY_DENIED", "unknown capability");
             return rpc_result(id, true, "SECURITY_DENIED: unknown capability");
         }
+        let caller = CallerContext::bind("ffi", "ffi", capability);
+        let server = MainframeMcpServer::bind(kernel, caller, audit());
+        return server
+            .dispatch_jsonrpc(raw, false)
+            .unwrap_or_else(|err| rpc_error(id, -32603, &err));
     }
-    let caller = CallerContext::bind("ffi", "ffi", capability);
-    let server = MainframeMcpServer::bind(kernel, caller, audit());
-    let result = match name {
-        "query_state" => {
-            let key = arguments.get("key").and_then(Value::as_str).unwrap_or("");
-            server.query_state(rmcp::handler::server::wrapper::Parameters(
-                crate::mcp::server::QueryStateParams { key: key.to_string() },
-            ))
-        }
-        "schedule_task" => {
-            let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
-            let title = arguments.get("title").and_then(Value::as_str).unwrap_or("");
-            let due_ms = arguments.get("due_ms").and_then(Value::as_i64).unwrap_or(0);
-            server.schedule_task(rmcp::handler::server::wrapper::Parameters(
-                crate::mcp::server::ScheduleTaskParams {
-                    id: id.to_string(),
-                    title: title.to_string(),
-                    due_ms,
-                },
-            ))
-        }
-        _ => {
-            return rpc_error(id, -32602, "unknown tool");
-        }
-    };
-    match result {
-        Ok(call) => {
-            let text = call
-                .content
-                .iter()
-                .find_map(|block| match block {
-                    rmcp::model::ContentBlock::Text(text) => Some(text.text.clone()),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            let is_error = call.is_error.unwrap_or(false);
-            rpc_result(id, is_error, &text)
-        }
-        Err(err) => rpc_error(id, -32603, &err.to_string()),
-    }
+    rpc_error(id, -32601, "method not found")
 }
 
 fn rpc_error(id: Value, code: i64, message: &str) -> String {

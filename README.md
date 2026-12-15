@@ -64,7 +64,7 @@ That select is build time. The runtime sequence is unchanged: device probe, then
 
 ## In-process MCP
 
-Layer 1 exposes an `rmcp` 3.14 server in [core/src/mcp](core/src/mcp). Tools dispatch through the kernel. The caller presents a token minted at boot. There is no origin code that grants scopes. A denied tool call is `SECURITY_DENIED`, is written to the MCP frame log, and does not move the state hash. An accepted call is a kernel command, so `log.replay` reproduces it.
+Layer 1 exposes one `rmcp` 3.14 engine in [core/src/mcp](core/src/mcp), with two doors over the same kernel. `open_inner_lock` is Layer 1 and the operator, in-process only. `open_outer_gateway` is the UI, the adapter, the bridge, and FFI. The outer door does not list `inner_*` tools, and calling one by name is `SECURITY_DENIED` even if the presented token would have been allowed to write on the bus. FFI is always the outer door. There is no origin code that mints a scope. A denied call stays in the MCP frame log and does not move the state hash. An accepted call is a kernel command, so `log.replay` reproduces it.
 
 The Layer 4 HTTP gateway is `start_opt_in_http_gateway`. `enabled` defaults to `false`. The socket is compiled only with `--features http-gateway` or `bazel build //core:kernel --//bazel/flags:enable_http_mcp_gateway=True`. HTTP callers get the bridge token, which is read-only.
 

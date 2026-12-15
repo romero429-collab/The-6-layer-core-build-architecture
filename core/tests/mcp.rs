@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use kernel::mcp::{
-    start_opt_in_http_gateway, AuditLog, CallerContext, ComputeParams, HttpGatewayConfig,
-    MainframeMcpServer, ScheduleTaskParams,
+    start_opt_in_http_gateway, AuditLog, CallerContext, CallerOrigin, ComputeParams,
+    HttpGatewayConfig, MainframeMcpServer, McpSystem, ScheduleTaskParams,
 };
 use kernel::{Kernel, Layer, DEMO_SEED};
 use rmcp::handler::server::wrapper::Parameters;
@@ -100,4 +100,76 @@ fn compute_without_a_plugin_uses_the_bridge() {
     assert!(body.contains("\"via\":\"bridge\""));
     assert!(body.contains("\"value\":11"));
     assert!(body.contains("\"checked_by\":\"core\""));
+}
+
+#[test]
+fn outer_gateway_cannot_open_the_inner_lock() {
+    let sys = McpSystem::boot(DEMO_SEED);
+    let denied = sys.open_inner_lock("bad", CallerOrigin::Layer5Ui);
+    assert!(denied.is_err());
+    assert!(denied.err().unwrap().contains("SECURITY_DENIED"));
+    assert!(sys.open_outer_gateway("ui", CallerOrigin::Layer1Internal).is_err());
+}
+
+#[test]
+fn outer_gateway_hides_and_blocks_inner_tools() {
+    let sys = McpSystem::boot(DEMO_SEED);
+    let before = sys.kernel().lock().unwrap().state_hash();
+    let outer = sys
+        .open_outer_gateway("ui-session", CallerOrigin::Layer5Ui)
+        .unwrap();
+    let listed = outer
+        .dispatch(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .unwrap();
+    assert!(!listed.contains("inner_"));
+    let call = outer
+        .dispatch(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inner_write_state","arguments":{"key":"k","value_json":"{\"n\":1}"}}}"#,
+        )
+        .unwrap();
+    assert!(call.contains("SECURITY_DENIED"));
+    assert_eq!(sys.kernel().lock().unwrap().state_hash(), before);
+}
+
+#[test]
+fn inner_lock_writes_and_the_outer_door_can_read_it() {
+    let sys = McpSystem::boot(DEMO_SEED);
+    let inner = sys
+        .open_inner_lock("core-session", CallerOrigin::Layer1Internal)
+        .unwrap();
+    let listed = inner
+        .dispatch(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .unwrap();
+    assert!(listed.contains("inner_write_state"));
+    let wrote = inner
+        .dispatch(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inner_write_state","arguments":{"key":"k","value_json":"{\"n\":3}"}}}"#,
+        )
+        .unwrap();
+    assert!(!wrote.contains("\"isError\":true"));
+    let outer = sys
+        .open_outer_gateway("ui-session", CallerOrigin::Layer5Ui)
+        .unwrap();
+    let read = outer
+        .dispatch(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"query_state","arguments":{"key":"k"}}}"#,
+        )
+        .unwrap();
+    assert!(read.contains("\\\"n\\\":3") || read.contains("\"n\":3"));
+    let kernel = sys.kernel();
+    let mut guard = kernel.lock().unwrap();
+    let token = guard.token(Layer::Bridge).unwrap().to_string();
+    let replay: serde_json::Value = serde_json::from_str(&guard.dispatch_json(
+        &json!({
+            "v": 1,
+            "id": "replay",
+            "layer": "bridge",
+            "op": "log.replay",
+            "capability": token,
+            "payload": {}
+        })
+        .to_string(),
+    ))
+    .unwrap();
+    assert_eq!(replay["result"]["match"], true);
 }

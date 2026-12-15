@@ -27,6 +27,12 @@ pub struct ScheduleTaskParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct InnerWriteParams {
+    pub key: String,
+    pub value_json: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ComputeParams {
     pub id: String,
     pub a: Vec<i64>,
@@ -75,6 +81,197 @@ impl MainframeMcpServer {
             json!({"id": params.id, "label": params.title, "due_ms": params.due_ms}),
             "task.schedule",
         )
+    }
+
+    #[tool(description = "[INNER LOCK] Write one Layer 1 state record. Hidden from the outer door.")]
+    pub fn inner_write_state(
+        &self,
+        Parameters(params): Parameters<InnerWriteParams>,
+    ) -> Result<CallToolResult, McpError> {
+        if !is_inner_origin(self.caller.origin) {
+            let reason = format!(
+                "SECURITY_DENIED: origin {} cannot call inner_write_state",
+                self.caller.origin
+            );
+            self.audit.record(
+                &self.caller.session_id,
+                self.caller.origin,
+                "inner_write_state",
+                "SECURITY_DENIED",
+                &reason,
+            );
+            return Ok(CallToolResult::error(vec![ContentBlock::text(reason)]));
+        }
+        let value: Value = match serde_json::from_str(&params.value_json) {
+            Ok(value) => value,
+            Err(err) => {
+                let detail = format!("value_json: {err}");
+                self.audit.record(
+                    &self.caller.session_id,
+                    self.caller.origin,
+                    "inner_write_state",
+                    "ERROR",
+                    &detail,
+                );
+                return Ok(CallToolResult::error(vec![ContentBlock::text(detail)]));
+            }
+        };
+        self.gated(
+            "inner_write_state",
+            "write",
+            json!({"key": params.key, "value": value}),
+            "state.put",
+        )
+    }
+
+    #[tool(description = "[INNER LOCK] Device probe, then the plugin, then the Layer 3 bridge.")]
+    pub fn inner_execute_compute(
+        &self,
+        Parameters(params): Parameters<ComputeParams>,
+    ) -> Result<CallToolResult, McpError> {
+        if !is_inner_origin(self.caller.origin) {
+            let reason = format!(
+                "SECURITY_DENIED: origin {} cannot call inner_execute_compute",
+                self.caller.origin
+            );
+            self.audit.record(
+                &self.caller.session_id,
+                self.caller.origin,
+                "inner_execute_compute",
+                "SECURITY_DENIED",
+                &reason,
+            );
+            return Ok(CallToolResult::error(vec![ContentBlock::text(reason)]));
+        }
+        self.execute_compute(Parameters(params))
+    }
+
+    pub fn list_tool_names(&self) -> Vec<&'static str> {
+        let mut names = vec!["query_state", "schedule_task"];
+        if is_inner_origin(self.caller.origin) {
+            names.push("inner_write_state");
+            names.push("inner_execute_compute");
+        }
+        names
+    }
+
+    /// `inner_door` is false for every FFI and outer caller, even if the token is the operator's.
+    pub fn dispatch_jsonrpc(&self, raw: &str, inner_door: bool) -> Result<String, String> {
+        let value: Value = serde_json::from_str(raw).map_err(|err| format!("parse: {err}"))?;
+        let id = value.get("id").cloned().unwrap_or(Value::Null);
+        let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+        if method == "initialize" {
+            return Ok(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "layer1-mcp", "version": "0.1.0"}
+                }
+            })
+            .to_string());
+        }
+        if method == "tools/list" {
+            let names: Vec<&str> = self
+                .list_tool_names()
+                .into_iter()
+                .filter(|name| inner_door || !name.starts_with("inner_"))
+                .collect();
+            let tools: Vec<Value> = names
+                .into_iter()
+                .map(|name| json!({"name": name}))
+                .collect();
+            return Ok(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {"tools": tools}
+            })
+            .to_string());
+        }
+        if method != "tools/call" {
+            return Ok(rpc_error(id, -32601, "method not found"));
+        }
+        let name = value
+            .pointer("/params/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !inner_door && (name.starts_with("inner_") || name == "execute_compute") {
+            let reason = format!("SECURITY_DENIED: origin {} cannot call {name}", self.caller.origin);
+            self.audit.record(
+                &self.caller.session_id,
+                self.caller.origin,
+                name,
+                "SECURITY_DENIED",
+                &reason,
+            );
+            return Ok(rpc_result(id, true, &reason));
+        }
+        let arguments = value
+            .pointer("/params/arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let result = self.call_named(name, &arguments);
+        match result {
+            Ok(call) => {
+                let text = call_text(&call);
+                let is_error = call.is_error.unwrap_or(false);
+                Ok(rpc_result(id, is_error, &text))
+            }
+            Err(err) => Ok(rpc_error(id, -32603, &err.to_string())),
+        }
+    }
+
+    fn call_named(&self, name: &str, arguments: &Value) -> Result<CallToolResult, McpError> {
+        match name {
+            "query_state" => {
+                let key = arguments.get("key").and_then(Value::as_str).unwrap_or("");
+                self.query_state(Parameters(QueryStateParams {
+                    key: key.to_string(),
+                }))
+            }
+            "schedule_task" => {
+                let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
+                let title = arguments.get("title").and_then(Value::as_str).unwrap_or("");
+                let due_ms = arguments.get("due_ms").and_then(Value::as_i64).unwrap_or(0);
+                self.schedule_task(Parameters(ScheduleTaskParams {
+                    id: id.to_string(),
+                    title: title.to_string(),
+                    due_ms,
+                }))
+            }
+            "inner_write_state" => {
+                let key = arguments.get("key").and_then(Value::as_str).unwrap_or("");
+                let value_json = arguments
+                    .get("value_json")
+                    .and_then(Value::as_str)
+                    .unwrap_or("{}");
+                self.inner_write_state(Parameters(InnerWriteParams {
+                    key: key.to_string(),
+                    value_json: value_json.to_string(),
+                }))
+            }
+            "inner_execute_compute" | "execute_compute" => {
+                let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
+                let a = i64_list(arguments.get("a"));
+                let b = i64_list(arguments.get("b"));
+                let device_probe = arguments.get("device_probe").and_then(Value::as_i64);
+                let params = ComputeParams {
+                    id: id.to_string(),
+                    a,
+                    b,
+                    device_probe,
+                };
+                if name.starts_with("inner_") {
+                    self.inner_execute_compute(Parameters(params))
+                } else {
+                    self.execute_compute(Parameters(params))
+                }
+            }
+            _ => Ok(CallToolResult::error(vec![ContentBlock::text(
+                "unknown tool".to_string(),
+            )])),
+        }
     }
 
     #[tool(description = "Run dot through the device probe, then the plugin, then the Layer 3 bridge.")]
@@ -282,6 +479,45 @@ impl MainframeMcpServer {
         );
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
+}
+
+fn is_inner_origin(origin: &str) -> bool {
+    origin == "layer1_internal" || origin == "operator"
+}
+
+fn i64_list(value: Option<&Value>) -> Vec<i64> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default()
+}
+
+fn call_text(call: &CallToolResult) -> String {
+    call.content
+        .iter()
+        .find_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn rpc_error(id: Value, code: i64, message: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": code, "message": message}
+    })
+    .to_string()
+}
+
+fn rpc_result(id: Value, is_error: bool, text: &str) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {"content": [{"type": "text", "text": text}], "isError": is_error}
+    })
+    .to_string()
 }
 
 #[tool_handler]

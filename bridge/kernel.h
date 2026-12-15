@@ -19,6 +19,10 @@ char *kernel_state_hash(const Kernel *kernel);
 void kernel_string_free(char *ptr);
 void kernel_free(Kernel *kernel);
 
+/* Outer door only. The caller passes a boot token. Inner tools are not reachable. */
+char *core_mcp_dispatch(const char *capability, const char *jsonrpc);
+void core_mcp_free_string(char *ptr);
+
 #ifdef __cplusplus
 }
 #endif
