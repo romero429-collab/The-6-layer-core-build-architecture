@@ -1,4 +1,4 @@
-export type LayerName = "ui" | "adapter" | "compute" | "gateway";
+export type LayerName = "operator" | "bridge" | "host" | "ui" | "adapter";
 
 export type Envelope = {
   v: 1;

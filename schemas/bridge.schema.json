@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/romero429-collab/The-6-layer-core-build-architecture/schemas/bridge.schema.json",
+  "title": "Layer 4 outer door and Layer 2 operator contract",
+  "type": "object",
+  "required": ["version", "outer_mcp_methods", "layer2_kernel_ops"],
+  "properties": {
+    "version": { "const": "0.1.0" },
+    "handshake_codes": {
+      "type": "object",
+      "required": ["native_mojo", "synthetic_mobile", "stub"],
+      "properties": {
+        "native_mojo": { "const": 2 },
+        "synthetic_mobile": { "const": 1 },
+        "stub": { "const": 0 }
+      }
+    },
+    "outer_mcp_methods": {
+      "type": "object",
+      "required": ["query_state", "schedule_task"],
+      "additionalProperties": false,
+      "properties": {
+        "query_state": {
+          "type": "object",
+          "required": ["key"],
+          "additionalProperties": false,
+          "properties": {
+            "key": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        },
+        "schedule_task": {
+          "type": "object",
+          "required": ["id", "title", "due_ms"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "title": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "due_ms": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "layer2_kernel_ops": {
+      "type": "object",
+      "required": ["dot", "int_dot", "vector_dot", "cosine_similarity", "matmul_q8", "stream_step"],
+      "additionalProperties": false,
+      "properties": {
+        "dot": {
+          "description": "Integer product Layer 1 commits. [1,2]·[3,4]=11."
+        },
+        "int_dot": {
+          "description": "Alias of dot. Same integer. Same commit rule."
+        },
+        "vector_dot": {
+          "description": "Advisory. Scaled by 10^5. Not committed."
+        },
+        "cosine_similarity": {
+          "description": "Advisory. Scaled by 10^5. Not committed."
+        },
+        "matmul_q8": {
+          "description": "Advisory matrix product. Scaled by 10^5. Not committed."
+        },
+        "stream_step": {
+          "description": "Advisory checkpoint. At most 64 tokens. Not committed."
+        }
+      }
+    }
+  }
+}

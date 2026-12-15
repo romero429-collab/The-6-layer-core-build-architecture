@@ -58,9 +58,15 @@ The durable image is that snapshot. Import recomputes the hash and rejects a mis
 
 ## Build
 
-One Bazel ruleset, not a second plugin. `//bazel:defs.bzl` is the package. It compiles Layer 2 with `rules_mojo` on desktop and server, and a C stub on iOS and Android, because those platforms have no Mojo compiler. It does not compile a second copy of Layer 1, and it does not put the Mojo library in the Rust crate's deps: `mojo_shared_library` provides `CcInfo`, not a crate. The host links `//:core_build_layer2` beside `//core:kernel`.
+One Bazel ruleset, not a second plugin. `//bazel:defs.bzl` is the package. It compiles Layer 2 with `rules_mojo` on desktop and server, and [operator/synthetic_mobile](operator/synthetic_mobile) on iOS and Android. The C stub remains `//:core_build_layer2_mobile_stub`. It does not compile a second copy of Layer 1, and it does not put the Mojo library in the Rust crate's deps. The host links `//:core_build_layer2` beside `//core:kernel`.
 
-That select is build time. The runtime sequence is unchanged: device probe, then [operator/mobile_plugin.mojo](operator/mobile_plugin.mojo), then the Layer 3 bridge. A host may register the C handshake from `//:core_build_layer2`. If that function returns 0, the plugin stage fails even when the JSON probe is 2. If nothing is registered, the JSON probe is used, and only when the crate is built with `--features mojo`.
+That select is build time. The runtime sequence is unchanged: device probe, then the plugin, then the Layer 3 bridge. A host may register the C handshake from `//:core_build_layer2`. Code `2` is native Mojo. Code `1` is the synthetic operator. Code `0` fails the plugin stage even when the JSON probe is 2. If nothing is registered, the JSON probe is used, and only when the crate is built with `--features mojo`.
+
+Layer 6 may call `core_build_update_device_pressure(thermal_level, available_mb)`. Thermal `3`, or fewer than 256 MiB free, returns `RESOURCE_THROTTLED` before the call runs. Thermal `2`, or fewer than 512 MiB free, cuts the 128 MiB ceiling in half. The product is still the portable integer. `matmul_q8`, `vector_dot`, `cosine_similarity`, and `stream_step` are scaled or folded and are not committed. `dot` and `int_dot` are the same integer, and only that integer can enter the state hash. Candle is not linked: a device matmul would make the scaled integers depend on the GPU, and replay would diverge.
+
+[schemas/bridge.schema.json](schemas/bridge.schema.json) is the outer-door contract. `query_state` takes `key`. `schedule_task` takes `id`, `title`, and `due_ms`. `inner_*` is not in that list. `bazel test //schemas:bridge_schema_parity_test` fails if an outer method starts with `inner_` or if the synthetic operator and the Mojo file disagree on the op names.
+
+The Layer 6 sources live in [adapters/expo-core-bridge](adapters/expo-core-bridge). They present a boot token to `core_mcp_dispatch`. An XCFramework is not built in this sandbox. `rules_apple` is not a module here, and there is no Xcode. The podspec is where `-force_load` belongs, so the iOS linker does not strip the C symbols. The Android page-aligned shared object is `//operator/synthetic_mobile:synthetic_layer2_android`.
 
 ## In-process MCP
 
@@ -71,8 +77,11 @@ The Layer 4 HTTP gateway is `start_opt_in_http_gateway`. `enabled` defaults to `
 ```bash
 cargo test
 cargo test --features mojo
+bazel test //operator/synthetic_mobile:synthetic_layer2_test
+bazel test //schemas:bridge_schema_parity_test
 bazel build //:core_build_layer2_mobile_stub
-bazel build //:core_build_layer2
+bazel build //operator/synthetic_mobile:synthetic_layer2
+bazel build //operator/synthetic_mobile:synthetic_layer2_android
 bazel build //core:kernel
 ```
 

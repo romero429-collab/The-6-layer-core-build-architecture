@@ -25,6 +25,12 @@ extern "C" {
 
 int64_t core_build_plugin_handshake(void);
 
+/* thermal_level: 0 nominal, 1 fair, 2 serious, 3 critical.
+ * available_mb is what the OS reports as free. The synthetic operator
+ * shrinks its ceiling from this. The stub ignores it.
+ */
+void core_build_update_device_pressure(uint8_t thermal_level, uint32_t available_mb);
+
 int32_t core_build_mojo_execute(
     const char *kernel_op,
     const char *input_json,

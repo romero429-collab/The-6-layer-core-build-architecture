@@ -1,0 +1,17 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "bridge_schema_parity_test",
+    srcs = ["verify_parity.py"],
+    main = "verify_parity.py",
+    args = [
+        "$(location bridge.schema.json)",
+        "$(location //operator/synthetic_mobile:src/lib.rs)",
+        "$(location //:operator/mobile_plugin.mojo)",
+    ],
+    data = [
+        "bridge.schema.json",
+        "//operator/synthetic_mobile:src/lib.rs",
+        "//:operator/mobile_plugin.mojo",
+    ],
+)
