@@ -60,7 +60,13 @@ The durable image is that snapshot. Import recomputes the hash and rejects a mis
 
 One Bazel ruleset, not a second plugin. `//bazel:defs.bzl` is the package. It compiles Layer 2 with `rules_mojo` on desktop and server, and a C stub on iOS and Android, because those platforms have no Mojo compiler. It does not compile a second copy of Layer 1, and it does not put the Mojo library in the Rust crate's deps: `mojo_shared_library` provides `CcInfo`, not a crate. The host links `//:core_build_layer2` beside `//core:kernel`.
 
-That select is build time. The runtime sequence is unchanged: device probe, then [operator/mobile_plugin.mojo](operator/mobile_plugin.mojo), then the Layer 3 bridge.
+That select is build time. The runtime sequence is unchanged: device probe, then [operator/mobile_plugin.mojo](operator/mobile_plugin.mojo), then the Layer 3 bridge. A host may register the C handshake from `//:core_build_layer2`. If that function returns 0, the plugin stage fails even when the JSON probe is 2. If nothing is registered, the JSON probe is used, and only when the crate is built with `--features mojo`.
+
+## In-process MCP
+
+Layer 1 exposes an `rmcp` 3.14 server in [core/src/mcp](core/src/mcp). Tools dispatch through the kernel. The caller presents a token minted at boot. There is no origin code that grants scopes. A denied tool call is `SECURITY_DENIED`, is written to the MCP frame log, and does not move the state hash. An accepted call is a kernel command, so `log.replay` reproduces it.
+
+The Layer 4 HTTP gateway is `start_opt_in_http_gateway`. `enabled` defaults to `false`. The socket is compiled only with `--features http-gateway` or `bazel build //core:kernel --//bazel/flags:enable_http_mcp_gateway=True`. HTTP callers get the bridge token, which is read-only.
 
 ```bash
 cargo test

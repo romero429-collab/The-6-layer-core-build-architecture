@@ -17,7 +17,14 @@ path = "src/bin/repl.rs"
 default = []
 # Layer 2. Off on iOS and Android today. On for Linux, macOS, workstation, server.
 mojo = []
+# Layer 4 HTTP MCP gateway. Off unless the process also sets enabled = true.
+http-gateway = ["dep:tokio", "dep:axum", "rmcp/transport-streamable-http-server"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rmcp = { version = "3.14", default-features = false, features = ["server", "macros"] }
+schemars = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"], optional = true }
+axum = { version = "0.8", optional = true }
+

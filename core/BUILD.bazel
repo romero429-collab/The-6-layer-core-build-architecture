@@ -7,6 +7,10 @@ rust_library(
     aliases = aliases(),
     crate_name = "kernel",
     crate_root = "src/lib.rs",
+    crate_features = select({
+        "//bazel/flags:http_mcp_gateway_enabled": ["http-gateway"],
+        "//conditions:default": [],
+    }),
     edition = "2021",
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],

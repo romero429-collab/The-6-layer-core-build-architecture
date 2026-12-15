@@ -237,6 +237,13 @@ impl Kernel {
         self.tokens.get(layer.as_str()).map(String::as_str)
     }
 
+    pub fn has_scope(&self, capability: &str, scope: &str) -> bool {
+        self.caps
+            .get(capability)
+            .map(|cap| cap.scopes.iter().any(|item| item.as_str() == scope))
+            .unwrap_or(false)
+    }
+
     pub fn state_hash(&self) -> String {
         hex(&sha256(self.canonical_state().as_bytes()))
     }
@@ -532,7 +539,11 @@ impl Kernel {
                     "device"
                 }
                 ("fail", "pending") => {
-                    if mojo_linked() && probe == Some(expected) {
+                    let pass = match crate::compute::linked_plugin_code() {
+                        Some(code) => code == expected,
+                        None => mojo_linked() && probe == Some(expected),
+                    };
+                    if pass {
                         self.plugin = "pass".to_string();
                         self.via = "operator".to_string();
                     } else {
