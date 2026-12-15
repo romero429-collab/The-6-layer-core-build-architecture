@@ -33,4 +33,4 @@ Only `dot` may enter the SHA-256 state hash and `log.replay`. `vector_dot`, `cos
 
 The state hash is SHA-256 of a canonical encoding. Object key order is not part of the state. Denied commands stay in a ring of 32 and are not part of the hash.
 
-`export_snapshot` is a host API. It contains the seed. Do not put it on the bus. Import replays the log and requires `state_hash` to match. Schema 0 normalizes to 1. A newer schema is rejected.
+`export_snapshot` is a kernel API. It contains the seed. The host door strips `seed_hex` before the image leaves the process. Import puts that seed back only in memory, replays the log, and requires `state_hash` to match. Schema 0 normalizes to 1. A newer schema is rejected. Do not put the seed on the bus.

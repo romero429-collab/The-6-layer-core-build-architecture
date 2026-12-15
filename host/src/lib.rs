@@ -6,7 +6,7 @@
 //! candidate and the kernel recomputes the product.
 
 use kernel::mcp::{CallerOrigin, McpSystem, OuterMcpGateway};
-use kernel::{register_plugin_handshake, Layer, DEMO_SEED};
+use kernel::{register_plugin_handshake, Kernel, Layer, DEMO_SEED};
 use serde_json::{json, Value};
 
 const ADVISORY: &[&str] = &[
@@ -113,6 +113,17 @@ impl Host {
         }
         if op == "compute.complete" || op == "cap.issue" || op == "cap.revoke" {
             return fail("denied", "that op is not a client op");
+        }
+        if op == "snapshot.export" || op == "snapshot.import" {
+            if door != "host" {
+                return fail("denied", "snapshot is a host door op");
+            }
+            let payload = value.get("payload").cloned().unwrap_or_else(|| json!({}));
+            return if op == "snapshot.export" {
+                self.export_public()
+            } else {
+                self.import_public(&payload)
+            };
         }
         let payload = value.get("payload").cloned().unwrap_or_else(|| json!({}));
         let layer = match door {
@@ -265,6 +276,55 @@ impl Host {
         serde_json::from_str(&guard.dispatch_json(&raw.to_string())).expect("kernel JSON")
     }
 
+    fn export_public(&self) -> String {
+        json!({
+            "ok": true,
+            "seed": false,
+            "image": self.public_image(),
+        })
+        .to_string()
+    }
+
+    fn import_public(&self, payload: &Value) -> String {
+        let Some(image) = payload.get("image").filter(|v| v.is_object()).cloned() else {
+            return fail("schema", "snapshot.import requires image");
+        };
+        if image.get("seed_hex").is_some() || image.get("seed").is_some() {
+            return fail("denied", "the image cannot carry a seed");
+        }
+        if image.get("state_hash").and_then(Value::as_str).is_none()
+            || !image.get("log").map(Value::is_array).unwrap_or(false)
+            || image.get("schema").is_none()
+        {
+            return fail("schema", "image requires schema, log, and state_hash");
+        }
+        let kernel = self.sys.kernel();
+        let mut guard = kernel.lock().expect("kernel lock");
+        let current: Value = serde_json::from_str(&guard.export_snapshot()).expect("snapshot");
+        let Some(seed_hex) = current.get("seed_hex").cloned() else {
+            return fail("invariant", "process seed missing");
+        };
+        let mut full = image;
+        full.as_object_mut()
+            .expect("image")
+            .insert("seed_hex".to_string(), seed_hex);
+        match Kernel::import_snapshot(&full.to_string()) {
+            Ok(restored) => {
+                *guard = restored;
+                json!({"ok": true, "state_hash": guard.state_hash()}).to_string()
+            }
+            Err(detail) => fail("invariant", &detail),
+        }
+    }
+
+    fn public_image(&self) -> Value {
+        let kernel = self.sys.kernel();
+        let guard = kernel.lock().expect("kernel lock");
+        let mut image: Value = serde_json::from_str(&guard.export_snapshot()).expect("snapshot");
+        image.as_object_mut().expect("snapshot").remove("seed_hex");
+        image
+    }
+
     fn state_hash(&self) -> String {
         self.sys.kernel().lock().expect("kernel lock").state_hash()
     }
@@ -403,5 +463,54 @@ mod tests {
         );
         assert!(opened.contains("\"ok\":true"));
         assert_ne!(host.state_hash(), before);
+    }
+
+    #[test]
+    fn a_snapshot_round_trips_without_a_seed_on_the_wire() {
+        let _hold = GATE.lock().unwrap();
+        let host = Host::boot(1).unwrap();
+        let _ = host.handle(
+            r#"{"door":"ui","id":"dot1","op":"compute.submit","payload":{"id":"dot1","op":"dot","input":{"a":[1,2],"b":[3,4]}}}"#,
+        );
+        let exported: Value = serde_json::from_str(&host.handle(
+            r#"{"door":"host","id":"out","op":"snapshot.export","payload":{}}"#,
+        ))
+        .unwrap();
+        assert_eq!(exported["ok"], true);
+        assert_eq!(exported["seed"], false);
+        assert!(exported["image"].get("seed_hex").is_none());
+        assert!(exported["image"].get("seed").is_none());
+        let saved = exported["image"]["state_hash"].as_str().unwrap().to_string();
+        let put = host.handle(
+            r#"{"door":"ui","id":"put","op":"state.put","payload":{"key":"later","value":"no"}}"#,
+        );
+        assert!(put.contains("\"ok\":true"));
+        assert_ne!(host.state_hash(), saved);
+        let leaked = host.handle(
+            r#"{"door":"host","id":"bad","op":"snapshot.import","payload":{"image":{"schema":1,"log":[],"state_hash":"x","seed_hex":"aa"}}}"#,
+        );
+        assert!(leaked.contains("cannot carry a seed"));
+        assert_ne!(host.state_hash(), saved);
+        let image = exported["image"].to_string();
+        let line = format!(
+            r#"{{"door":"host","id":"in","op":"snapshot.import","payload":{{"image":{image}}}}}"#
+        );
+        let restored: Value = serde_json::from_str(&host.handle(&line)).unwrap();
+        assert_eq!(restored["ok"], true);
+        assert_eq!(restored["state_hash"], saved);
+        let missing = host.handle(
+            r#"{"door":"ui","id":"get","op":"state.get","payload":{"key":"later"}}"#,
+        );
+        assert!(missing.contains("not_found"));
+        let ui = host.handle(r#"{"door":"ui","id":"no","op":"snapshot.export","payload":{}}"#);
+        assert!(ui.contains("host door"));
+        let mut tampered = exported["image"].clone();
+        tampered["state_hash"] = json!("0000");
+        let bad = format!(
+            r#"{{"door":"host","id":"tamper","op":"snapshot.import","payload":{{"image":{tampered}}}}}"#
+        );
+        let refused = host.handle(&bad);
+        assert!(refused.contains("state_hash mismatch"));
+        assert_eq!(host.state_hash(), saved);
     }
 }

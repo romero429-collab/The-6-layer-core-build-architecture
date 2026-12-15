@@ -2,6 +2,29 @@
 
 The 6-Layer Core Build Architecture: a substrate-independent blueprint centering state, persistence, and zero-trust authority in a compiled Rust core, paired with Mojo compute, hermetic Bazel builds, an auditable JSON-over-FFI bridge, Expo/React UI, and thin native platform adapters—running from edge devices to multi-tenant server fleets.
 
+## Contract 1
+
+This is the shareable surface. Another project depends on this repository and talks to `core-host`. It does not link a second kernel.
+
+| Frozen | Rule |
+|---|---|
+| State | One kernel. SHA-256 of the canonical state. `log.replay` must match. |
+| Commit | Only integer `dot`. Length 1..=64, equal lengths, overflow refused, recomputed by Layer 1. `[1,2]·[3,4]=11`. |
+| Advisory | `vector_dot`, `cosine_similarity`, `matmul_q8`, `stream_step` run in the code-`1` library. They are not kernel ops. |
+| Doors | `ui`, `adapter`, `host`, `operator` (advisory only), `pressure`, `mcp`. The client sends no `capability`, no `layer`, and no seed. |
+| MCP | Outer door only. `query_state` and `schedule_task`. `inner_*` is `SECURITY_DENIED`. |
+| Snapshot | `snapshot.export` and `snapshot.import` are host-door ops. The image has `schema`, `log`, and `state_hash`. It has no `seed_hex`. Import uses the seed already in the process and refuses a mismatch. |
+| Handshake | `1` synthetic, completes `dot` on the operator route. `0` stub, job stays pending on the bridge. `2` is the desktop Mojo target and is not loaded by this process. |
+
+Not in Contract 1: `candle-core`, `rules_apple`, an inner door on `core-host`, a runtime `dlopen` of Mojo, and a Layer 5 or Layer 6 application. Those callers are other repositories. They speak this contract.
+
+```bash
+cargo run -p core-host -- --handshake 1
+cargo test -p core-host
+cargo test --workspace
+bazel test //...
+```
+
 ## Specification
 
 Yes—that is actually one of the cleanest advantages of keeping your 6-layer diagram and specification intact.
