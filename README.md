@@ -42,13 +42,13 @@ The stub must finish every call. A missing symbol, a panic, or a future that nev
 
 ## Mobile handshake
 
-A missing plugin is not an unavailable state. The host tells Layer 1 whether the process is mobile. On mobile, Layer 1 runs one probe: `dot([1, 1], [1, 1]) = 2`. The answer has to come from the linked plugin, [operator/mobile_plugin.mojo](operator/mobile_plugin.mojo).
+Two probes, in order. The same value both times: `dot([1, 1], [1, 1]) = 2`. Layer 3 is not used until both have failed.
 
-- Probe matches and the Mojo feature is linked: handshake `pass`, later jobs route to the operator.
-- Probe missing, wrong, or the plugin is not linked: handshake `fail`. Layer 1's Layer 3 router carries the job. The bridge may complete it. The operator may not. The core still checks the product.
-- Desktop skips the probe. Jobs stay on the operator channel. Rust in Layer 1 still does the acceptance check.
+1. Device. The host runs the probe on the mobile device itself. A match routes later jobs to the operator and skips the plugin. A miss leaves the route `pending`.
+2. Plugin. Tried only after the device miss. The probe has to match and the Mojo feature has to be linked, which is [operator/mobile_plugin.mojo](operator/mobile_plugin.mojo). A match routes to the operator.
+3. Bridge. If the plugin also misses, Layer 1 routes the job through Layer 3. The bridge may complete it. The operator may not. The core still checks the product.
 
-The route is part of the state hash. Replay reproduces it.
+A job submitted while the route is `pending` is refused and no job is stored. Desktop skips both probes. The route is part of the state hash, so replay runs the two probes in the same order.
 
 ## Authority
 

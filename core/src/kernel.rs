@@ -193,7 +193,8 @@ pub struct Kernel {
     denials: Vec<Denial>,
     tokens: BTreeMap<&'static str, String>,
     target: String,
-    handshake: String,
+    device: String,
+    plugin: String,
     via: String,
 }
 
@@ -212,7 +213,8 @@ impl Kernel {
             denials: Vec::new(),
             tokens: BTreeMap::new(),
             target: "unset".to_string(),
-            handshake: "pending".to_string(),
+            device: "pending".to_string(),
+            plugin: "pending".to_string(),
             via: default_via(),
         };
         kernel.mint(
@@ -350,8 +352,8 @@ impl Kernel {
         lines.push_str(&format!("counter {}\n", self.token_counter));
         lines.push_str(&format!("mojo {}\n", u8::from(mojo_linked())));
         lines.push_str(&format!(
-            "route {} {} {}\n",
-            self.target, self.handshake, self.via
+            "route {} {} {} {}\n",
+            self.target, self.device, self.plugin, self.via
         ));
         for (key, value) in &self.kv {
             lines.push_str(&format!("kv {key} {}\n", canonical_json(value)));
@@ -500,25 +502,62 @@ impl Kernel {
         if target != "mobile" && target != "desktop" {
             return Err(Fail::new("schema", "target must be mobile or desktop"));
         }
-        let (handshake, via) = if target == "mobile" {
-            let probe = payload.get("probe").and_then(Value::as_i64);
-            if mojo_linked() && probe == Some(handshake_expected()) {
-                ("pass", "operator")
-            } else {
-                ("fail", "bridge")
+        if self.target != "unset" && self.target != target {
+            return Err(Fail::new("invariant", "target is already set"));
+        }
+        let probe = payload.get("probe").and_then(Value::as_i64);
+        let expected = handshake_expected();
+        let stage: &str = if target == "desktop" {
+            if self.target != "unset" {
+                return Err(Fail::new("invariant", "handshake sequence is finished"));
             }
+            self.target = "desktop".to_string();
+            self.device = "skipped".to_string();
+            self.plugin = "skipped".to_string();
+            self.via = "operator".to_string();
+            "desktop"
         } else {
-            ("skipped", "operator")
+            match (self.device.as_str(), self.plugin.as_str()) {
+                ("pending", _) => {
+                    self.target = "mobile".to_string();
+                    if probe == Some(expected) {
+                        self.device = "pass".to_string();
+                        self.plugin = "skipped".to_string();
+                        self.via = "operator".to_string();
+                    } else {
+                        self.device = "fail".to_string();
+                        self.plugin = "pending".to_string();
+                        self.via = "pending".to_string();
+                    }
+                    "device"
+                }
+                ("fail", "pending") => {
+                    if mojo_linked() && probe == Some(expected) {
+                        self.plugin = "pass".to_string();
+                        self.via = "operator".to_string();
+                    } else {
+                        self.plugin = "fail".to_string();
+                        self.via = "bridge".to_string();
+                    }
+                    "plugin"
+                }
+                _ => return Err(Fail::new("invariant", "handshake sequence is finished")),
+            }
         };
-        self.target = target.to_string();
-        self.handshake = handshake.to_string();
-        self.via = via.to_string();
+        let handshake = match stage {
+            "device" => self.device.as_str(),
+            "plugin" => self.plugin.as_str(),
+            _ => "skipped",
+        };
         Ok(json!({
-            "target": target,
+            "target": self.target,
+            "stage": stage,
             "handshake": handshake,
-            "via": via,
-            "probe_expected": handshake_expected(),
-            "plugin": "operator/mobile_plugin.mojo",
+            "device": self.device,
+            "plugin": self.plugin,
+            "via": self.via,
+            "probe_expected": expected,
+            "plugin_path": "operator/mobile_plugin.mojo",
         }))
     }
 
@@ -537,7 +576,12 @@ impl Kernel {
             "compute.submit" => self.submit_job(payload),
             "compute.complete" => self.complete_job(payload),
             "job.list" => Ok(json!({ "jobs": self.jobs.values().cloned().collect::<Vec<_>>() })),
-            "operator.status" => Ok(operator_status_of(&self.target, &self.handshake, &self.via)),
+            "operator.status" => Ok(operator_status_of(
+                &self.target,
+                &self.device,
+                &self.plugin,
+                &self.via,
+            )),
             "operator.handshake" => self.handshake(payload),
             "peripheral.open" => self.open_peripheral(payload, layer),
             "kernel.inspect" => Ok(self.inspect()),
@@ -616,6 +660,12 @@ impl Kernel {
             .ok_or_else(|| Fail::new("schema", "compute.submit requires input"))?;
         // Refuse overflow before a job exists. The operator is not consulted.
         let _ = dot_product(&input)?;
+        if self.via == "pending" {
+            return Err(Fail::new(
+                "invariant",
+                "handshake sequence is not finished",
+            ));
+        }
         let route = self.via.clone();
         self.jobs.insert(
             id.clone(),
@@ -780,14 +830,15 @@ impl Kernel {
     }
 }
 
-fn operator_status_of(target: &str, handshake: &str, via: &str) -> Value {
+fn operator_status_of(target: &str, device: &str, plugin: &str, via: &str) -> Value {
     json!({
         "target": target,
-        "handshake": handshake,
+        "device": device,
+        "plugin": plugin,
         "via": via,
         "mojo_linked": mojo_linked(),
         "acceptance": "core",
-        "plugin": "operator/mobile_plugin.mojo",
+        "plugin_path": "operator/mobile_plugin.mojo",
     })
 }
 

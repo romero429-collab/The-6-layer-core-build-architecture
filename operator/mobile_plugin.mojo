@@ -1,8 +1,7 @@
-# Mobile Mojo plugin. Layer 2 on iOS and Android.
-# Layer 1 runs this handshake before it will route work here.
-# The probe is dot([1, 1], [1, 1]). The core expects 2.
-# A mismatch is not a dead operator. Layer 1 routes that job
-# through the Layer 3 bridge, and the program still runs.
+# Mobile Mojo plugin. This is the second handshake.
+# The first handshake is the device itself. This file is called only if that one fails.
+# Probe: dot([1, 1], [1, 1]) = 2.
+# If this probe also fails, Layer 1 routes the job through the Layer 3 bridge.
 
 fn handshake() -> Int64:
     return 1 * 1 + 1 * 1
