@@ -19,7 +19,15 @@ Mutations that enter the log: `state.put`, `state.delete`, `task.schedule`, `com
 
 `task.due` takes `now_ms` in the payload. The kernel has no clock.
 
-`dot` is the only admitted compute op. Vectors are `i64`, length 1..=64, equal length. Overflow is refused before a job is stored. Completion is accepted only from the compute layer and only when `output.value` equals the checked product. Floats are not in the acceptance test.
+`dot` is the only admitted compute op. Vectors are `i64`, length 1..=64, equal length. Overflow is refused before a job is stored. Completion is accepted only from the operator or the bridge, and only when `output.value` equals the product Layer 1 recomputes. Floats are not in the acceptance test.
+
+## Master rule
+
+Hybrid, with the commit rule locked. The mobile operator in `operator/synthetic_mobile/src/lib.rs` is portable Rust. It does not link `candle-core`. Bazel does not load `rules_apple`.
+
+Only `dot` may enter the SHA-256 state hash and `log.replay`. `vector_dot`, `cosine_similarity`, `matmul_q8`, and `stream_step` may run inside the code-`1` library. Scaled and folded results stay there. `int_dot` is not a name. A submit of any other compute op is `schema` and does not store a job.
+
+`core_build_update_device_pressure` reports thermal state and free memory. It does not grant a scope. The two doors stay `open_inner_lock` and `open_outer_gateway`. FFI is `core_mcp_dispatch` and cannot open the inner lock. The Android shared object is `//operator/synthetic_mobile:synthetic_layer2_android`, linked with a 16 KB page size. The iOS `-force_load` line lives in the podspec, not in a framework rule. `bazel test //schemas:bridge_schema_parity_test` rejects an outer method that starts with `inner_` and rejects an op-name drift between the synthetic library and `operator/mobile_plugin.mojo`.
 
 `peripheral.open` admits `camera`, `mic`, `files`, `notifications`, `calendar`, `haptics`. The kernel returns a lease id. It does not open the device.
 

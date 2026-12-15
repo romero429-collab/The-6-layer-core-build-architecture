@@ -29,5 +29,8 @@ rust_test(
     srcs = ["tests/authority.rs"],
     crate_root = "tests/authority.rs",
     edition = "2021",
-    deps = [":kernel"],
+    deps = [
+        ":kernel",
+        "@crates//:serde_json",
+    ],
 )

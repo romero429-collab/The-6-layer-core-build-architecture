@@ -62,7 +62,7 @@ One Bazel ruleset, not a second plugin. `//bazel:defs.bzl` is the package. It co
 
 That select is build time. The runtime sequence is unchanged: device probe, then the plugin, then the Layer 3 bridge. A host may register the C handshake from `//:core_build_layer2`. Code `2` is native Mojo. Code `1` is the synthetic operator. Code `0` fails the plugin stage even when the JSON probe is 2. If nothing is registered, the JSON probe is used, and only when the crate is built with `--features mojo`.
 
-Layer 6 may call `core_build_update_device_pressure(thermal_level, available_mb)`. Thermal `3`, or fewer than 256 MiB free, returns `RESOURCE_THROTTLED` before the call runs. Thermal `2`, or fewer than 512 MiB free, cuts the 128 MiB ceiling in half. The product is still the portable integer. `matmul_q8`, `vector_dot`, `cosine_similarity`, and `stream_step` are scaled or folded and are not committed. The only committed op name is `dot`.
+Layer 6 may call `core_build_update_device_pressure(thermal_level, available_mb)`. Thermal `3`, or fewer than 256 MiB free, returns `RESOURCE_THROTTLED` before the call runs. Thermal `2`, or fewer than 512 MiB free, cuts the 128 MiB ceiling in half. The master rule is Sector 2: only integer `dot` (`i64`, length 1..=64, equal lengths, overflow refused, recomputed by Layer 1) enters the state hash and `log.replay`. `matmul_q8`, `vector_dot`, `cosine_similarity`, and `stream_step` may run in the code-`1` library. They are not kernel ops. `int_dot` is not a name. `candle-core` is not a dependency. `rules_apple` is not a module.
 
 [schemas/bridge.schema.json](schemas/bridge.schema.json) is the outer-door contract. `query_state` takes `key`. `schedule_task` takes `id`, `title`, and `due_ms`. `inner_*` is not in that list. `bazel test //schemas:bridge_schema_parity_test` fails if an outer method starts with `inner_` or if the synthetic operator and the Mojo file disagree on the op names.
 
@@ -85,4 +85,4 @@ bazel build //operator/synthetic_mobile:synthetic_layer2_android
 bazel build //core:kernel
 ```
 
-`--features mojo` links the operator into the Rust crate. It does not move the acceptance check. Default is off, which is the iOS and Android build today. The resolved modules are `platforms` 1.1.0, `rules_cc` 0.2.17, `rules_python` 1.7.0, `rules_mojo` 0.8.0, and `rules_rust` 0.75.0.
+`--features mojo` does not move the acceptance check. The feature is off unless you pass it. iOS and Android do not use it. They link `//operator/synthetic_mobile:synthetic_layer2` through the Bazel select. The resolved modules are `platforms` 1.1.0, `rules_cc` 0.2.17, `rules_python` 1.7.0, `rules_mojo` 0.8.0, and `rules_rust` 0.75.0.

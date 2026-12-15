@@ -374,3 +374,36 @@ fn device_handshake_pass_skips_the_plugin() {
     assert!(!second["ok"].as_bool().unwrap());
     assert_eq!(code(&second), Some("invariant"));
 }
+
+#[test]
+fn advisory_ops_do_not_enter_the_log() {
+    let mut kernel = boot();
+    let before = kernel.state_hash();
+    for op in [
+        "vector_dot",
+        "cosine_similarity",
+        "matmul_q8",
+        "stream_step",
+        "int_dot",
+    ] {
+        let body = send(
+            &mut kernel,
+            op,
+            Layer::Ui,
+            "compute.submit",
+            json!({"id": op, "op": op, "input": {"a": [1, 2], "b": [3, 4]}}),
+        );
+        assert!(!body["ok"].as_bool().unwrap(), "{op}");
+        assert_eq!(code(&body), Some("schema"), "{op}");
+        assert!(
+            body["error"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("only compute op 'dot'"),
+            "{op}"
+        );
+    }
+    assert_eq!(kernel.state_hash(), before);
+    let jobs = send(&mut kernel, "jobs", Layer::Ui, "job.list", json!({}));
+    assert_eq!(jobs["result"]["jobs"].as_array().unwrap().len(), 0);
+}
